@@ -252,6 +252,12 @@ struct RemoteDesktopView: View {
                 Button("Send iPhone clipboard to Mac", systemImage: "arrow.up.doc", action: pushClipboard)
             }
             Section {
+                Button("Mission Control", systemImage: "rectangle.3.group") { model.swipe(.up) }
+                Button("Next desktop", systemImage: "arrow.right.square") { model.swipe(.left) }
+                Button("Previous desktop", systemImage: "arrow.left.square") { model.swipe(.right) }
+                Button("Switch to last app (⌘ Tab)", systemImage: "square.on.square") { model.key(48, modifiers: [.command]) }
+            }
+            Section {
                 Button("Spotlight (⌘ Space)", systemImage: "magnifyingglass") { model.key(49, modifiers: [.command]) }
                 Button("Wake display", systemImage: "sun.max") { perform(.displayOn, "Waking the display") }
                 Button("Lock Mac", systemImage: "lock") { perform(.lock, "Mac locked") }
@@ -305,7 +311,7 @@ struct RemoteDesktopView: View {
                         RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color(white: 0.13))
                             .overlay {
                                 Text(model.isLegacy ? "Update the Mac agent to use the trackpad"
-                                                    : "Tap to click · hold to drag\nTwo fingers to scroll or right-click")
+                                                    : "Tap to click · hold to drag\nTwo fingers to scroll or right-click\nThree fingers to switch desktops")
                                     .font(.caption).multilineTextAlignment(.center).foregroundStyle(.white.opacity(0.3))
                             }
                     }

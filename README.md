@@ -30,7 +30,8 @@ The Mac sends hardware-encoded H.265 video (H.264 as a fallback) at up to 60 fra
 | iPhone Duo, half folded | Mac on the upright half, keyboard and trackpad on the flat half. Held like a book, they sit side by side. |
 
 - **Trackpad:** move to point, tap to click, double-tap to double-click, hold then move to drag, two fingers to scroll, two-finger tap to right-click. In full screen the whole picture is the trackpad.
-- **Zoom:** pinch the picture, or tap the arrows to fill the display. The picture follows the pointer, and three fingers move it.
+- **Switch windows:** swipe three fingers left or right to change desktops, up for Mission Control, down for the current app's windows. **⋯** has the same, plus ⌘ Tab.
+- **Zoom:** pinch the picture, or tap the arrows to fill the display. The picture follows the pointer, and you can move it while pinching.
 - **Modifier keys:** tap ⌘ (or ⇧ ⌃ ⌥) for the next key or click, tap again to keep it on, or hold it while you press another key.
 - **iPhone keyboard:** use it for other languages and accents. **⋯** also has direct touch, view only, and clipboard copy in both directions.
 

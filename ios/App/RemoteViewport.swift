@@ -237,6 +237,8 @@ extension RemoteDesktopModel {
             if let direct { drag(to: direct.macPoint(point)) } else { movePointer(by: delta, speed: speed, zoom: zoom) }
         case .dragEnded(let point):
             release(at: direct?.macPoint(point))
+        case .swipe(let direction):
+            swipe(direction)
         case .pinch, .pan:
             break
         }

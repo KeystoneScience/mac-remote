@@ -199,7 +199,20 @@ final class RemoteDesktopModel: ObservableObject {
     // MARK: Keyboard
 
     func key(_ code: UInt16, modifiers: [MacModifier] = []) {
-        send(["type": "keyPress", "keyCode": code, "modifiers": Array(Set(takeModifiers() + modifiers.map(\.rawValue)))])
+        var names = Set(takeModifiers() + modifiers.map(\.rawValue))
+        // Real arrow keys carry these flags, and macOS shortcuts such as ⌃→ only match with them.
+        if (123...126).contains(code) { names.formUnion(["function", "numericPad"]) }
+        send(["type": "keyPress", "keyCode": code, "modifiers": Array(names)])
+    }
+
+    /// The Mac's own shortcuts for the trackpad swipes. The desktop follows the fingers, so left goes to the next one.
+    func swipe(_ direction: RemoteTouchView.SwipeDirection) {
+        switch direction {
+        case .left: key(124, modifiers: [.control])
+        case .right: key(123, modifiers: [.control])
+        case .up: key(126, modifiers: [.control])
+        case .down: key(125, modifiers: [.control])
+        }
     }
 
     /// Text from the iPhone keyboard. With ⌘, ⌃ or ⌥ latched, a single character is sent as a shortcut.

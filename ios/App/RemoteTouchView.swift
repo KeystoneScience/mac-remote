@@ -13,7 +13,11 @@ class RemoteTouchView: UIView {
         case dragEnded(CGPoint)
         case pinch(scale: CGFloat, center: CGPoint)
         case pan(CGSize)
+        /// Three fingers, like switching desktops on a Mac trackpad.
+        case swipe(SwipeDirection)
     }
+
+    enum SwipeDirection { case left, right, up, down }
 
     enum Style {
         /// Fingers move the pointer; hold still, then move to drag.
@@ -27,7 +31,7 @@ class RemoteTouchView: UIView {
     var style = Style.trackpad
     var onGesture: ((Gesture) -> Void)?
 
-    private enum State { case idle, undecided, moving, dragging, spent, twoFingers, scrolling, pinching, panning }
+    private enum State { case idle, undecided, moving, dragging, spent, twoFingers, scrolling, pinching, panning, swiping }
     private var state = State.idle
     private var touches: [UITouch] = []
     private var last = CGPoint.zero
@@ -84,7 +88,7 @@ class RemoteTouchView: UIView {
                 MainActor.assumeIsolated { self?.held() }
             }
         case 2: state = .twoFingers
-        default: state = .panning
+        default: state = style == .viewOnly ? .panning : .swiping
         }
     }
 
@@ -146,6 +150,12 @@ class RemoteTouchView: UIView {
             onGesture?(.pan(delta))
         case .panning:
             onGesture?(.pan(delta))
+        case .swiping:
+            guard travel > 40 else { break }
+            state = .spent  // one step per swipe
+            haptic.impactOccurred()
+            let x = point.x - start.x, y = point.y - start.y
+            onGesture?(.swipe(abs(x) > abs(y) ? (x < 0 ? .left : .right) : (y < 0 ? .up : .down)))
         case .idle, .spent:
             break
         }
@@ -164,7 +174,7 @@ class RemoteTouchView: UIView {
             // Lifting one of several fingers never turns into a pointer move or a click.
             last = centroid
             if state == .dragging { onGesture?(.dragEnded(last)) }
-            if state == .scrolling || state == .pinching || state == .panning { state = .spent }
+            if [.scrolling, .pinching, .panning, .swiping].contains(state) { state = .spent }
             return
         }
         let finished = state
