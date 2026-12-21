@@ -41,15 +41,50 @@ The Mac keyboard uses the US layout. Live control asks for Face ID or your passc
 
 - A Mac on macOS 14 or later, with a full install of [Xcode](https://developer.apple.com/xcode/) (27.1 or later, opened once so it finishes its setup)
 - An iPhone on iOS 18 or later (folding layouts need iOS 27.1)
-- Tailscale on both, signed in to the same tailnet
+- Your own free [Tailscale](https://tailscale.com) account (step 1 walks you through it)
 - [XcodeGen](https://github.com/yonaskolb/XcodeGen): `brew install xcodegen`
 - An Apple account added in Xcode → Settings → Accounts. A free one works for everything except phone alerts, but its builds expire after 7 days. Alerts need the paid Apple Developer Program.
 
 There is no download yet, so you build both apps yourself. No paid certificate is needed. To publish builds for other people, see [RELEASING.md](RELEASING.md).
 
+## Let an AI agent set it up
+
+If you use Claude Code, Codex, Cursor or another coding agent on your Mac, paste this:
+
+```text
+Help me set up Mac Remote, which lets me control this Mac from my iPhone:
+https://github.com/KeystoneScience/mac-remote
+
+Clone it into a folder I choose, then read README.md and follow AGENTS.md. Do every step
+you can yourself and check each one worked before moving on. When you need me, tell me
+exactly what to click or tap, one step at a time, and wait for me. That includes signing
+in to my own Tailscale account on this Mac and my iPhone, adding my Apple account to
+Xcode, and allowing permissions.
+
+Never print, paste, upload or commit my access token, pairing code or local.env files.
+Ask me before running anything with sudo, and skip the optional steps unless I ask.
+```
+
+You still sign in and approve the prompts yourself. The steps below are the same ones, by hand.
+
 ## Install
 
-### 1. The Mac agent
+### 1. Tailscale
+
+[Tailscale](https://tailscale.com) makes a private, encrypted connection between your iPhone and your Mac, so this works from anywhere without opening your Mac to the internet. You use your own account, and nothing goes through this project.
+
+1. **On the Mac,** [download Tailscale](https://tailscale.com/download/mac), open it and follow its setup. Allow the VPN configuration (and the system extension, if macOS asks), then sign in with Google, Apple, Microsoft or GitHub. That creates your free account.
+2. **On the iPhone,** install Tailscale from the [App Store](https://tailscale.com/download/ios). Tap **Get Started**, allow the VPN configuration, and tap **Log in**. Use **the same account** as on the Mac.
+3. **Check it.** Both devices should be on your [Machines page](https://console.tailscale.com/admin/machines). Your iPhone's name there, such as `my-iphone`, is what the next step needs.
+
+Two settings worth changing:
+
+- **Stay connected:** in Tailscale on the iPhone, tap your profile picture → **VPN On Demand**, turn it on, and choose **Always** for Wi-Fi and cellular. The widget and Control Center buttons need the connection.
+- **Don't get signed out:** Tailscale asks devices to sign in again every 180 days by default. To stop that for the Mac, open its **⋯** menu on the Machines page and choose **Disable Key Expiry**.
+
+An iPhone can only use one VPN at a time, so another VPN app will disconnect Tailscale.
+
+### 2. The Mac agent
 
 ```sh
 git clone https://github.com/KeystoneScience/mac-remote.git
@@ -61,11 +96,11 @@ open -e local.env      # set PHONE_HOST and AGENT_ID
 
 **Prefer a normal app?** Run `./build-app.sh` instead, open `dist/Mac-Remote.dmg`, and drag Mac Remote to Applications. It sits in the menu bar and walks you through setup, with no settings file. Use one or the other, not both.
 
-`PHONE_HOST` is your iPhone's machine name in Tailscale. The script builds the agent, starts it at login, creates a random access token, and only accepts connections from that phone.
+`PHONE_HOST` is your iPhone's machine name in Tailscale. If you leave it out, the script lists your devices. The script builds the agent, starts it at login, creates a random access token, and only accepts connections from that phone.
 
 If Tailscale's **Shields Up** is on, or the macOS firewall blocks the agent, the phone can't connect. Turn Shields Up off and allow "Mac Remote Agent", or use the optional firewall script below.
 
-### 2. The iPhone app
+### 3. The iPhone app
 
 ```sh
 cd ../ios
@@ -80,9 +115,7 @@ Your team ID is on the [Apple Developer membership page](https://developer.apple
 
 In Xcode, choose the **MacRemote** scheme and your iPhone, then press Run. The first time, the iPhone may ask you to turn on Developer Mode and to trust your certificate (Settings → General → VPN & Device Management).
 
-Keep Tailscale connected on the phone. Turning on its VPN On Demand setting helps widgets reach the Mac.
-
-### 3. Mac permissions
+### 4. Mac permissions
 
 If something is missing, the app shows **Mac permissions needed**. Tap **Ask on the Mac**, then allow the prompts there. You can also change them in System Settings → Privacy & Security under "Mac Remote Agent".
 
@@ -94,7 +127,7 @@ If something is missing, the app shows **Mac permissions needed**. Tap **Ask on 
 | Location | showing the Wi-Fi network name (macOS requires it) |
 | Automation | restart and shut down |
 
-### 4. Phone alerts (optional, paid developer account)
+### 5. Phone alerts (optional, paid developer account)
 
 1. On [developer.apple.com](https://developer.apple.com/account/resources/authkeys/list), create a key with **Apple Push Notifications service** turned on and download the `.p8` file.
 2. In `mac-agent`, give it to the agent, using the same bundle ID as the app:
@@ -106,7 +139,7 @@ If something is missing, the app shows **Mac permissions needed**. Tap **Ask on 
 
 If Xcode can't sign with push automatically, create an App ID with Push Notifications and a development profile for it, then set `APP_PROFILE` in `ios/local.env`.
 
-### 5. Lock down Tailscale access (optional)
+### 6. Lock down Tailscale access (optional)
 
 ```sh
 sudo mac-agent/firewall.sh
@@ -118,7 +151,7 @@ This blocks **all** incoming Tailscale connections to the Mac except the phone's
 
 The cards at the top of the app are your computers. To add one:
 
-1. Install the agent on that Mac (step 1 above).
+1. Set up Tailscale and the agent on that Mac (steps 1 and 2 above), with the same Tailscale account.
 2. Run `./pair.sh` in `mac-agent`, or choose **Add to an iPhone…** in the menu bar app. It shows a QR code.
 3. In the app, tap **Add → Scan code**. You can also run `./pair.sh --copy` and paste the code, or type the details.
 
@@ -145,7 +178,7 @@ Whoever holds the token and can connect from an allowed address can see and cont
 
 ## Troubleshooting
 
-- **The app can't connect:** check that Tailscale is connected on both devices and the Mac is awake. `curl http://127.0.0.1:47821/health` on the Mac should print `ok`.
+- **The app can't connect:** check that Tailscale is connected on both devices, that they're signed in to the same account, and that the Mac is awake. `curl http://127.0.0.1:47821/health` on the Mac should print `ok`.
 - **The phone got a new Tailscale address or name:** update `PHONE_HOST` and rerun `install.sh` (and `firewall.sh`, if you use it).
 - **Permissions reset after an update:** this can happen when the agent is signed ad hoc. Set `SIGN_ID` to a real certificate.
 - **Log:** `~/Library/Logs/MacRemote.log`
