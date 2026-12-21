@@ -78,7 +78,8 @@ final class RemoteViewportView: RemoteTouchView {
     }
 
     private func reset() {
-        setZoom(fills ? fillZoom : 1, around: .zero)
+        // In a narrow frame (a phone held upright, or folded like a book) filling would hide most of the Mac.
+        setZoom(fills && fillZoom < 1.6 ? fillZoom : 1, around: .zero)
         centerOnPointer()
         place(animated: false)
     }

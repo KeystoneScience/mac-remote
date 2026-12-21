@@ -29,11 +29,12 @@ struct RemoteDesktopView: View {
     private enum DeckTab { case keyboard, trackpad }
 
     var body: some View {
-        GeometryReader { proxy in
+        GeometryReader { safe in
+          // iOS only reports folds and cameras inside the asking view, so ask from the whole display.
+          GeometryReader { display in
             let layout = DeckLayout(
-                size: CGSize(width: proxy.size.width + proxy.safeAreaInsets.leading + proxy.safeAreaInsets.trailing,
-                             height: proxy.size.height + proxy.safeAreaInsets.top + proxy.safeAreaInsets.bottom),
-                insets: proxy.safeAreaInsets, fold: Self.fold(in: proxy), video: model.videoSize,
+                size: display.size, insets: safe.safeAreaInsets,
+                fold: Self.fold(in: display), cameras: Self.cameras(in: display), video: model.videoSize,
                 deckInPortrait: deckInPortrait, keysInLandscape: keysInLandscape)
             ZStack(alignment: .topLeading) {
                 Color.black
@@ -49,8 +50,9 @@ struct RemoteDesktopView: View {
                 if layout.deck == nil || layout.isOverlay { floatingControls(layout) }
                 if systemKeyboard, let keyboardTop { keyRow(layout, top: keyboardTop) }
             }
-            .ignoresSafeArea()
             .animation(.smooth(duration: 0.3), value: layout)
+          }
+          .ignoresSafeArea()
         }
         .ignoresSafeArea(.keyboard)
         .background(Color.black.ignoresSafeArea())
@@ -85,7 +87,13 @@ struct RemoteDesktopView: View {
     private static func fold(in proxy: GeometryProxy) -> CGRect? {
         guard #available(iOS 27.1, *),
               let region = proxy.reservedRegions(kind: .division).first(where: \.isActive) else { return nil }
-        return region.frame.offsetBy(dx: proxy.safeAreaInsets.leading, dy: proxy.safeAreaInsets.top)
+        return region.frame
+    }
+
+    /// Where cameras sit in the display. Nil when iOS can't say, so the whole safe area has to be respected.
+    private static func cameras(in proxy: GeometryProxy) -> [CGRect]? {
+        guard #available(iOS 27.1, *) else { return nil }
+        return proxy.reservedRegions(kind: .occlusion).map(\.frame)
     }
 
     // MARK: Session
@@ -330,7 +338,8 @@ struct RemoteDesktopView: View {
         .foregroundStyle(.white)
         .frame(width: layout.size.width, height: 44)
         .background(.black.opacity(0.8))
-        .offset(y: top - 44)
+        // Never over the picture when there's room below it.
+        .offset(y: max(top - 44, layout.isOverlay ? 0 : layout.deck?.minY ?? 0))
     }
 
     private func rowKey(_ title: String, _ label: String, latch: RemoteDesktopModel.Latch? = nil, action: @escaping () -> Void) -> some View {
@@ -389,6 +398,7 @@ enum PointerMode: String { case trackpad, touch, viewOnly }
 struct DeckLayout: Equatable {
     var size: CGSize
     var insets: EdgeInsets
+    var cameras: [CGRect]?
     var screen: CGRect
     var deck: CGRect?
     /// The keyboard floats over the picture (landscape) instead of sitting beside it.
@@ -397,9 +407,10 @@ struct DeckLayout: Equatable {
 
     var isLandscape: Bool { size.width > size.height }
 
-    init(size: CGSize, insets: EdgeInsets, fold: CGRect?, video: CGSize, deckInPortrait: Bool, keysInLandscape: Bool) {
+    init(size: CGSize, insets: EdgeInsets, fold: CGRect?, cameras: [CGRect]?, video: CGSize, deckInPortrait: Bool, keysInLandscape: Bool) {
         self.size = size
         self.insets = insets
+        self.cameras = cameras
         let full = CGRect(origin: .zero, size: size)
         screen = full
         if let fold {
@@ -437,8 +448,11 @@ struct DeckLayout: Equatable {
 
     var deckInsets: EdgeInsets {
         guard let deck else { return EdgeInsets() }
-        return EdgeInsets(top: max(insets.top - deck.minY, 4), leading: max(insets.leading - deck.minX, 0),
+        // The side insets are there for the camera. Keys can use that space when no camera is beside them.
+        let clearOfCameras = cameras.map { !$0.contains { $0.intersects(deck) } } ?? false
+        return EdgeInsets(top: max(insets.top - deck.minY, 4),
+                          leading: clearOfCameras ? 0 : max(insets.leading - deck.minX, 0),
                           bottom: max(insets.bottom - (size.height - deck.maxY), 0),
-                          trailing: max(insets.trailing - (size.width - deck.maxX), 0))
+                          trailing: clearOfCameras ? 0 : max(insets.trailing - (size.width - deck.maxX), 0))
     }
 }
