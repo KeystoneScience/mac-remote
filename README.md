@@ -45,7 +45,7 @@ The Mac keyboard uses the US layout. Live control asks for Face ID or your passc
 - [XcodeGen](https://github.com/yonaskolb/XcodeGen): `brew install xcodegen`
 - An Apple account added in Xcode → Settings → Accounts. A free one works for everything except phone alerts, but its builds expire after 7 days. Alerts need the paid Apple Developer Program.
 
-There is no App Store download: you build the app yourself, because it contains your own Mac's address and token.
+There is no download yet, so you build both apps yourself. No paid certificate is needed. To publish builds for other people, see [RELEASING.md](RELEASING.md).
 
 ## Install
 
@@ -58,6 +58,8 @@ cp local.env.example local.env
 open -e local.env      # set PHONE_HOST and AGENT_ID
 ./install.sh
 ```
+
+**Prefer a normal app?** Run `./build-app.sh` instead, open `dist/Mac-Remote.dmg`, and drag Mac Remote to Applications. It sits in the menu bar and walks you through setup, with no settings file. Use one or the other, not both.
 
 `PHONE_HOST` is your iPhone's machine name in Tailscale. The script builds the agent, starts it at login, creates a random access token, and only accepts connections from that phone.
 
@@ -117,7 +119,7 @@ This blocks **all** incoming Tailscale connections to the Mac except the phone's
 The cards at the top of the app are your computers. To add one:
 
 1. Install the agent on that Mac (step 1 above).
-2. Run `./pair.sh` in `mac-agent`. It shows a QR code.
+2. Run `./pair.sh` in `mac-agent`, or choose **Add to an iPhone…** in the menu bar app. It shows a QR code.
 3. In the app, tap **Add → Scan code**. You can also run `./pair.sh --copy` and paste the code, or type the details.
 
 The app checks that the Mac answers before saving it. The code contains that Mac's token, so keep it private. Touch and hold a card to rename or remove a computer. The widget and Control Center buttons control the first one.
