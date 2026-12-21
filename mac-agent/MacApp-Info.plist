@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Info.plist of the downloadable "Mac Remote.app" (built by build-app.sh). -->
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key><string>com.example.macremote.mac</string>
+  <key>CFBundleName</key><string>Mac Remote</string>
+  <key>CFBundleDisplayName</key><string>Mac Remote</string>
+  <key>CFBundleExecutable</key><string>Mac Remote</string>
+  <key>CFBundleIconFile</key><string>AppIcon</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>LSUIElement</key><true/>
+  <key>LSMinimumSystemVersion</key><string>14.0</string>
+  <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
+  <key>CFBundleVersion</key><string>1</string>
+  <key>CFBundleShortVersionString</key><string>1.0</string>
+  <key>NSAppTransportSecurity</key>
+  <dict><key>NSAllowsLocalNetworking</key><true/></dict>
+  <key>NSCameraUsageDescription</key>
+  <string>Mac Remote shows this Mac's webcam on your iPhone when you ask it to.</string>
+  <key>NSAppleEventsUsageDescription</key>
+  <string>Mac Remote asks macOS to restart or shut down this Mac when you tap those buttons on your iPhone.</string>
+  <key>NSLocationUsageDescription</key>
+  <string>macOS only reveals the Wi-Fi network name to apps with Location access. Mac Remote shows it on your iPhone.</string>
+  <key>NSLocationWhenInUseUsageDescription</key>
+  <string>macOS only reveals the Wi-Fi network name to apps with Location access. Mac Remote shows it on your iPhone.</string>
+</dict>
+</plist>

@@ -1,7 +1,7 @@
 import AVFoundation
 import SwiftUI
 
-/// Adds a Mac by scanning (or pasting) the code from `mac-agent/pair.sh`, or by typing its details.
+/// Adds a Mac by scanning (or pasting) the code from the Mac app or `mac-agent/pair.sh`, or by typing its details.
 struct AddComputerView: View {
     let onAdded: (MacRemoteProfile) -> Void
 
@@ -13,21 +13,18 @@ struct AddComputerView: View {
     @State private var host = ""
     @State private var token = ""
 
-    private static let commands = "git clone https://github.com/KeystoneScience/mac-remote.git\ncd mac-remote/mac-agent\nPHONE_HOST=my-iphone ./install.sh\n./pair.sh"
+    private static let site = URL(string: "https://github.com/KeystoneScience/mac-remote")!
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
-                    step(1, "Connect the new Mac to the same Tailscale account as this iPhone.")
-                    step(2, "Install the Mac agent, then run ./pair.sh. In place of my-iphone, use this iPhone's Tailscale name.")
-                    Text(Self.commands)
-                        .font(.caption.monospaced())
-                        .textSelection(.enabled)
-                    ShareLink(item: Self.commands) { Label("Send these commands to the Mac", systemImage: "square.and.arrow.up") }
-                    step(3, "Scan the code it shows.")
+                    step(1, "Get Tailscale on this iPhone and on the Mac, and sign in to the same account on both.")
+                    step(2, "Install Mac Remote on the Mac, open it, and turn on this iPhone.")
+                    ShareLink(item: Self.site) { Label("Send the download page to the Mac", systemImage: "square.and.arrow.up") }
+                    step(3, "Choose Show Code there, and scan it here.")
                 } header: {
-                    Text("On the new Mac")
+                    Text("Set up the Mac")
                 }
 
                 Section {
@@ -62,7 +59,7 @@ struct AddComputerView: View {
                             .disabled(host.isEmpty || token.isEmpty || checking)
                     }
                 } footer: {
-                    Text("The token is in ~/Library/Application Support/MacRemote/token on that Mac. It's saved in this iPhone's Keychain.")
+                    Text("The token is in ~/Library/Application Support/MacRemote/token on the Mac. It's saved in this iPhone's Keychain.")
                 }
             }
             .navigationTitle("Add a computer")

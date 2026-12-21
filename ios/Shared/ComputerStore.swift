@@ -1,7 +1,7 @@
 import Foundation
 import Security
 
-/// The Macs this app knows: the ones built in by configure.sh, plus any added in the app.
+/// The Macs this app knows: any built in by configure.sh, plus any added in the app.
 /// Added Macs are kept in the Keychain because each entry holds that Mac's access token, in a group
 /// shared with the widget and notification extensions.
 enum ComputerStore {
@@ -18,11 +18,10 @@ enum ComputerStore {
         let saved = load()
         let addedHosts = Set(saved.added.map(\.host))
         let builtIn = RemoteConfig.profiles.filter { !saved.hidden.contains($0.id) && !addedHosts.contains($0.host) }
-        let all = (builtIn + saved.added).map { profile in
+        return (builtIn + saved.added).map { profile in
             MacRemoteProfile(id: profile.id, name: saved.names[profile.id] ?? profile.name,
                              baseURL: profile.baseURL, token: profile.token)
         }
-        return all.isEmpty ? [RemoteConfig.defaultProfile] : all
     }
 
     /// Adds a Mac, or replaces the one at the same address (say, after its token changed).
@@ -98,7 +97,7 @@ enum PairingCode {
     static func profile(from text: String) throws -> MacRemoteProfile {
         guard let parts = URLComponents(string: text.trimmingCharacters(in: .whitespacesAndNewlines)),
               parts.scheme == "macremote", parts.host == "add"
-        else { throw MacRemoteError.message("That isn't a Mac Remote code. Run ./pair.sh on the Mac to get one.") }
+        else { throw MacRemoteError.message("That isn't a Mac Remote code. Choose Show Code in Mac Remote on the Mac.") }
         let values = Dictionary((parts.queryItems ?? []).map { ($0.name, $0.value ?? "") }) { first, _ in first }
         return try profile(name: values["name"] ?? "", host: values["host"] ?? "", port: values["port"] ?? "", token: values["token"] ?? "")
     }

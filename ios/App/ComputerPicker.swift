@@ -34,9 +34,7 @@ struct ComputerPicker: View {
         // A Menu, not .contextMenu: inside a List that would open for the whole row, not this card.
         return Menu {
             Button("Rename", systemImage: "pencil") { onRename(profile) }
-            if profiles.count > 1 {
-                Button("Remove", systemImage: "trash", role: .destructive) { onRemove(profile) }
-            }
+            Button("Remove", systemImage: "trash", role: .destructive) { onRemove(profile) }
         } label: {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {

@@ -1,6 +1,6 @@
 #!/bin/zsh
 # Writes the private build settings for the iPhone app:
-#   Shared/RemoteConfig.swift  which Mac(s) to talk to, with their API tokens (never commit it)
+#   Shared/RemoteConfig.swift  Macs built into the app, with their API tokens (never commit it)
 #   Local.xcconfig             your Apple team, bundle id and signing
 # Settings come from the environment or ios/local.env (git-ignored):
 #   TEAM_ID=ABCDE12345            Apple Developer team id (required)
@@ -8,6 +8,8 @@
 #   MAC_NAME="My MacBook"         name shown in the app (default: this Mac's name)
 #   APP_PROFILE="..."             optional: sign the app with this provisioning profile
 #                                 instead of Xcode's automatic signing
+#   EMPTY=1                       build with no Macs or tokens inside (for sharing); people add
+#                                 theirs in the app
 #   PUSH=0                        optional: build without push alerts (free Apple accounts)
 #   REMOTE_SSH_ALIASES=studio     optional: more Macs (comma-separated SSH aliases) that run
 #   REMOTE_DISPLAY_NAMES="Studio" the agent too, and their display names
@@ -17,21 +19,21 @@ HERE=${0:A:h}
 : ${TEAM_ID:?Set TEAM_ID (your Apple Developer team id) in ios/local.env}
 : ${BUNDLE_ID:?Set BUNDLE_ID (e.g. com.yourname.macremote) in ios/local.env}
 [[ "$BUNDLE_ID" =~ '^[A-Za-z0-9.-]+$' ]] || { echo "Bad BUNDLE_ID"; exit 1; }
-MAC_NAME=${MAC_NAME:-$(scutil --get ComputerName)}
-MAC_ID=$(printf '%s' "$MAC_NAME" | tr '[:upper:]' '[:lower:]' | tr -cs 'a-z0-9' '-' | sed 's/^-//; s/-$//')
-
 TOKEN_FILE="$HOME/Library/Application Support/MacRemote/token"
-[[ -s "$TOKEN_FILE" ]] || { echo "No agent token yet. Run ../mac-agent/install.sh first."; exit 1; }
-TAILSCALE=${TAILSCALE:-$(command -v tailscale || echo /Applications/Tailscale.app/Contents/MacOS/Tailscale)}
-read DNS IP <<<"$("$TAILSCALE" status --json | /usr/bin/python3 -c 'import json,sys;s=json.load(sys.stdin)["Self"];print(s["DNSName"].rstrip("."), s["TailscaleIPs"][0])')"
-TOKEN=$(<"$TOKEN_FILE")
-
 PROFILE_FILE=$(mktemp)
 trap 'rm -f "$PROFILE_FILE"' EXIT
 chmod 600 "$PROFILE_FILE"
-printf '%s\t%s\t%s\t%s\n' "$MAC_ID" "$MAC_NAME" "$IP" "$TOKEN" > "$PROFILE_FILE"
 
-if [[ -n "${REMOTE_SSH_ALIASES:-}" ]]; then
+# With no agent on this Mac, or EMPTY=1, no Mac is built in and you add yours in the app.
+if [[ "${EMPTY:-0}" != 1 && -s "$TOKEN_FILE" ]]; then
+    MAC_NAME=${MAC_NAME:-$(scutil --get ComputerName)}
+    MAC_ID=$(printf '%s' "$MAC_NAME" | tr '[:upper:]' '[:lower:]' | tr -cs 'a-z0-9' '-' | sed 's/^-//; s/-$//')
+    TAILSCALE=${TAILSCALE:-$(command -v tailscale || echo /Applications/Tailscale.app/Contents/MacOS/Tailscale)}
+    IP=$("$TAILSCALE" status --json | /usr/bin/python3 -c 'import json,sys;print(json.load(sys.stdin)["Self"]["TailscaleIPs"][0])')
+    printf '%s\t%s\t%s\t%s\n' "$MAC_ID" "$MAC_NAME" "$IP" "$(<"$TOKEN_FILE")" > "$PROFILE_FILE"
+fi
+
+if [[ "${EMPTY:-0}" != 1 && -n "${REMOTE_SSH_ALIASES:-}" ]]; then
     ssh_aliases=("${(@s:,:)REMOTE_SSH_ALIASES}")
     names=()
     if [[ -n "${REMOTE_DISPLAY_NAMES:-}" ]]; then
@@ -71,11 +73,6 @@ with os.fdopen(fd, "w", encoding="utf-8") as output:
             f"baseURL: URL(string: {json.dumps('http://' + ip + ':47821')})!, token: {json.dumps(token)}),\n"
         )
     output.write("    ]\n")
-    output.write("    static let defaultProfile = profiles[0]\n")
-    output.write("    static let macName = defaultProfile.name\n")
-    output.write("    static let baseURL = defaultProfile.baseURL\n")
-    output.write("    static let endpoints = profiles.map(\\.baseURL)\n")
-    output.write("    static let token = defaultProfile.token\n")
     output.write("}\n")
 PY
 
@@ -98,5 +95,10 @@ PY
   fi
 } > "$HERE/Local.xcconfig"
 
-echo "Configured $(wc -l < "$PROFILE_FILE" | tr -d ' ') Mac(s); default is $MAC_NAME at http://$IP:47821 ($DNS)"
+COUNT=$(wc -l < "$PROFILE_FILE" | tr -d ' ')
+if [[ "$COUNT" == 0 ]]; then
+  echo "No Mac built in: add yours in the app."
+else
+  echo "Built in $COUNT Mac(s), with their tokens. Don't share this build; use EMPTY=1 for one you give to others."
+fi
 echo "App bundle id: $BUNDLE_ID (team $TEAM_ID). Next: xcodegen generate"

@@ -58,7 +58,9 @@ import Network
 import ScreenCaptureKit
 import VideoToolbox
 
-let listenPort: UInt16 = 47821
+let listenPort: UInt16 = ProcessInfo.processInfo.environment["MACREMOTE_PORT"].flatMap(UInt16.init) ?? 47821
+/// The name macOS shows for this app in System Settings.
+let agentName = Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? "macremoted"
 let volumeStep = 100.0 / 16.0
 let maxBodyBytes = 1_000_000
 
@@ -75,8 +77,9 @@ struct AgentError: LocalizedError {
 
 // MARK: - Token & config
 
-let supportDir = FileManager.default.homeDirectoryForCurrentUser
-    .appendingPathComponent("Library/Application Support/MacRemote")
+/// MACREMOTE_SUPPORT_DIR and MACREMOTE_PORT let a test copy run beside the real one.
+let supportDir = ProcessInfo.processInfo.environment["MACREMOTE_SUPPORT_DIR"].map { URL(fileURLWithPath: $0) }
+    ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/MacRemote")
 
 func loadToken() -> String {
     let url = supportDir.appendingPathComponent("token")
@@ -409,7 +412,7 @@ func playFindSound(times: Int = 3) {
 
 func captureScreenshot() async throws -> Data {
     guard CGPreflightScreenCaptureAccess() else {
-        throw AgentError("Screen Recording is off for macremoted. On the Mac: System Settings → Privacy & Security → Screen & System Audio Recording.")
+        throw AgentError("Screen Recording is off for \(agentName). On the Mac: System Settings → Privacy & Security → Screen & System Audio Recording.")
     }
     let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
     let mainID = CGMainDisplayID()
@@ -448,7 +451,7 @@ final class ScreenStream: NSObject, SCStreamOutput, SCStreamDelegate {
 
     func ensureRunning(_ completion: @escaping (String?) -> Void) {
         guard CGPreflightScreenCaptureAccess() else {
-            return completion("Screen Recording is off for macremoted. On the Mac: System Settings → Privacy & Security → Screen & System Audio Recording.")
+            return completion("Screen Recording is off for \(agentName). On the Mac: System Settings → Privacy & Security → Screen & System Audio Recording.")
         }
         if stream != nil {
             idleSince = Date()
@@ -1032,7 +1035,7 @@ func postTextInput(_ text: String, source: CGEventSource?, flags: CGEventFlags) 
 }
 
 func postRemoteInput(_ json: [String: Any]) -> String? {
-    guard CGPreflightPostEventAccess() else { return "Input control needs Accessibility for macremoted. On the Mac: System Settings → Privacy & Security → Accessibility." }
+    guard CGPreflightPostEventAccess() else { return "Input control needs Accessibility for \(agentName). On the Mac: System Settings → Privacy & Security → Accessibility." }
     guard let type = json["type"] as? String else { return "input type required" }
     let source = CGEventSource(stateID: .hidSystemState)
     let pointerTypes: Set = ["move", "down", "up", "click", "doubleClick"]
@@ -1180,7 +1183,7 @@ final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
             }
             return
         default:
-            return completion("Camera access is off for macremoted. On the Mac: System Settings → Privacy & Security → Camera.")
+            return completion("Camera access is off for \(agentName). On the Mac: System Settings → Privacy & Security → Camera.")
         }
         if !configured, let error = configure() { return completion(error) }
         if !session.isRunning {
@@ -2007,7 +2010,7 @@ final class StreamState {
 
 final class Server {
     let token: String
-    let config: AgentConfig
+    private(set) var config: AgentConfig
     var listeners: [String: NWListener] = [:]
     var connections: [ObjectIdentifier: NWConnection] = [:]
     var cleanups: [ObjectIdentifier: () -> Void] = [:]
@@ -2030,6 +2033,17 @@ final class Server {
         for address in config.bindAddresses { listen(on: address) }
     }
 
+    /// Switches to new addresses and allowed phones without a restart.
+    func apply(_ new: AgentConfig) {
+        config = new
+        for (address, listener) in listeners where !new.bindAddresses.contains(address) {
+            listeners[address] = nil
+            listener.cancel()
+        }
+        for address in new.bindAddresses where listeners[address] == nil { listen(on: address) }
+        for connection in connections.values where !new.allowedPeers.contains(remoteIP(connection) ?? "") { connection.cancel() }
+    }
+
     /// Binds one address. The Tailscale IP may not exist yet (Tailscale starting, or
     /// reconnecting), so failures retry instead of exiting.
     func listen(on address: String) {
@@ -2042,7 +2056,10 @@ final class Server {
         let retry = { [weak self] in
             self?.listeners[address]?.cancel()
             self?.listeners[address] = nil
-            DispatchQueue.main.asyncAfter(deadline: .now() + 10) { self?.listen(on: address) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 10) {
+                guard let self, self.listeners[address] == nil, self.config.bindAddresses.contains(address) else { return }
+                self.listen(on: address)
+            }
         }
         guard let listener = try? NWListener(using: parameters) else { return retry() }
         listener.newConnectionHandler = { [weak self] in self?.accept($0) }
@@ -2279,7 +2296,7 @@ final class Server {
             let key: MediaKey = request.path.hasSuffix("next") ? .next
                 : request.path.hasSuffix("previous") ? .previous : .playPause
             guard press(key) else {
-                return fail(403, "Media keys need Accessibility for macremoted. On the Mac: System Settings → Privacy & Security → Accessibility.")
+                return fail(403, "Media keys need Accessibility for \(agentName). On the Mac: System Settings → Privacy & Security → Accessibility.")
             }
             sendStatus()
 
@@ -2354,7 +2371,7 @@ final class Server {
 
         case ("GET", "/remote/session"):
             guard CGPreflightScreenCaptureAccess() else {
-                return fail(503, "Screen Recording is off for Mac Remote Agent. On the Mac: System Settings → Privacy & Security → Screen & System Audio Recording.")
+                return fail(503, "Screen Recording is off for \(agentName). On the Mac: System Settings → Privacy & Security → Screen & System Audio Recording.")
             }
             remoteSession?.finish(notice: "replaced", message: "Live control was opened somewhere else.")
             let maxWidth = min(max(request.query["maxWidth"].flatMap(Double.init) ?? 2560, 640), 3840)
@@ -2470,10 +2487,18 @@ if CommandLine.arguments.contains("--selftest") {
     exit(0)
 }
 
+func startServices(_ server: Server) {
+    server.start()
+    brightnessWatcher.start()
+    monitorBlackout.resume()
+    batteryMonitor.start()
+    log("phone alerts: \(push.isConfigured ? "APNs, \(settings.pushTokens.count) device(s)" : "off (no apns.json/apns.p8)")")
+}
+
+#if STANDALONE
+MainActor.assumeIsolated { runMacApp() }
+#else
 let server = Server(token: loadToken(), config: loadConfig())
-server.start()
-brightnessWatcher.start()
-monitorBlackout.resume()
-batteryMonitor.start()
-log("phone alerts: \(push.isConfigured ? "APNs, \(settings.pushTokens.count) device(s)" : "off (no apns.json/apns.p8)")")
+startServices(server)
 RunLoop.main.run()
+#endif

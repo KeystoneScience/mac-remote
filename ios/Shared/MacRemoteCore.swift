@@ -11,6 +11,9 @@ struct MacRemoteProfile: Codable, Equatable, Hashable, Identifiable {
     let token: String
 
     var host: String { baseURL.host() ?? "?" }
+
+    /// Stands in when no computer has been added yet. Requests for it fail without touching the network.
+    static let none = MacRemoteProfile(id: "none", name: "No computer", baseURL: URL(string: "http://127.0.0.1")!, token: "")
 }
 
 struct MacStatus: Codable, Equatable {
@@ -493,7 +496,7 @@ enum MacRemote {
     static var selectedProfile: MacRemoteProfile {
         let selectedID = defaults.string(forKey: selectedProfileKey)
         let profiles = ComputerStore.profiles
-        return profiles.first(where: { $0.id == selectedID }) ?? profiles[0]
+        return profiles.first(where: { $0.id == selectedID }) ?? profiles.first ?? .none
     }
 
     static func select(_ profile: MacRemoteProfile) {
@@ -564,6 +567,9 @@ enum MacRemote {
     /// Raw request; throws a readable error (the Mac's own message when it sends one).
     static func fetch(_ path: String, method: String = "GET", json: [String: Any]? = nil,
                       timeout: TimeInterval = 8, profile: MacRemoteProfile? = nil) async throws -> Data {
+        guard (profile ?? selectedProfile).id != MacRemoteProfile.none.id else {
+            throw MacRemoteError.unreachable("Add a computer in Mac Remote first.")
+        }
         let data: Data
         let response: URLResponse
         do {

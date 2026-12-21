@@ -45,7 +45,7 @@ struct ContentView: View {
 
     private var status: MacStatus? { snapshot.status }
     private var selectedProfile: MacRemoteProfile {
-        profiles.first(where: { $0.id == selectedProfileID }) ?? profiles[0]
+        profiles.first(where: { $0.id == selectedProfileID }) ?? profiles.first ?? .none
     }
 
     var body: some View {
@@ -182,7 +182,12 @@ struct ContentView: View {
             }
             #endif
             }
-            .navigationTitle("Mac Remote")
+            .overlay {
+                if profiles.isEmpty {
+                    WelcomeView { showAddComputer = true }
+                }
+            }
+            .navigationTitle(profiles.isEmpty ? "" : "Mac Remote")
             .refreshable {
                 async let others: Void = refreshOthers()
                 snapshot = await MacRemote.refresh(for: selectedProfile)
@@ -243,7 +248,7 @@ struct ContentView: View {
             // never runs on a stale copy of those values.
             .task(id: NowPlayingPoll(profileID: selectedProfileID, active: scenePhase == .active,
                                      paused: showRemoteDesktop || showCamera)) {
-                guard scenePhase == .active, !showRemoteDesktop, !showCamera else { return }
+                guard scenePhase == .active, !showRemoteDesktop, !showCamera, !profiles.isEmpty else { return }
                 while !Task.isCancelled {
                     await loadNowPlaying()
                     try? await Task.sleep(for: .seconds(3))
@@ -484,7 +489,7 @@ struct ContentView: View {
             try ComputerStore.remove(profile)
             profiles = ComputerStore.profiles
             otherSnapshots[profile.id] = nil
-            if !profiles.contains(where: { $0.id == selectedProfileID }) { selectedProfileID = profiles[0].id }
+            if !profiles.contains(where: { $0.id == selectedProfileID }) { selectedProfileID = profiles.first?.id ?? MacRemoteProfile.none.id }
         } catch { show(MacRemote.describe(error)) }
     }
 
@@ -673,6 +678,31 @@ struct ContentView: View {
         }
         .buttonStyle(.bordered)
         .disabled(disabled || busy)
+    }
+}
+
+/// What a new install shows until the first computer is added.
+struct WelcomeView: View {
+    let onAdd: () -> Void
+
+    var body: some View {
+        VStack(spacing: 24) {
+            Image(systemName: "laptopcomputer.and.iphone").font(.system(size: 60)).foregroundStyle(.tint)
+            VStack(spacing: 8) {
+                Text("Control your Mac from here").font(.title2.bold()).multilineTextAlignment(.center)
+                Text("See its screen, use its keyboard and trackpad, lock it, and more.")
+                    .foregroundStyle(.secondary).multilineTextAlignment(.center)
+            }
+            Button(action: onAdd) {
+                Label("Add your Mac", systemImage: "plus").font(.headline).foregroundStyle(.white).frame(maxWidth: 280, minHeight: 36)
+            }
+            .buttonStyle(.borderedProminent)
+            Text("Uses Tailscale to connect privately. There's no Mac Remote account.")
+                .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+        }
+        .padding(32)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(.systemGroupedBackground))
     }
 }
 

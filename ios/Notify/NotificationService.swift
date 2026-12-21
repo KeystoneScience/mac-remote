@@ -16,7 +16,7 @@ final class NotificationService: UNNotificationServiceExtension {
         self.contentHandler = contentHandler
 
         let host = content.userInfo["host"] as? String
-        let profile = ComputerStore.profiles.first(where: { $0.host == host }) ?? RemoteConfig.defaultProfile
+        guard let profile = ComputerStore.profiles.first(where: { $0.host == host }) else { return finish() }
         Task {
             if let jpeg = try? await MacRemote.fetch("alerts/photo?id=\(photoID)", timeout: 20, profile: profile) {
                 let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(photoID).jpg")
