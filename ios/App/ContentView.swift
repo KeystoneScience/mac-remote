@@ -240,6 +240,9 @@ struct ContentView: View {
             .sheet(isPresented: $showCamera) { CameraView() }
             .sheet(isPresented: $showScreenshot) { ScreenshotView() }
             .fullScreenCover(isPresented: $showRemoteDesktop) { RemoteDesktopView() }
+            #if targetEnvironment(simulator)
+            .onAppear { if ProcessInfo.processInfo.environment["MACREMOTE_OPEN_LIVE"] != nil { showRemoteDesktop = true } }
+            #endif
             .overlay(alignment: .bottom) { toastView }
             .animation(.snappy, value: toast)
         }

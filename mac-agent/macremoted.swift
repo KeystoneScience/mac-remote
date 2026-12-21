@@ -38,6 +38,7 @@
 //   POST /shortcuts/run {"name"} run a macOS Shortcut
 //   GET  /screenshot             JPEG of the main display (needs Screen Recording)
 //   GET  /camera/stream          JPEG stream (--frame / Content-Length parts) of the built-in camera
+//   GET  /remote/session?maxWidth= live control: upgrades to one two-way stream (H.265 video out, input in; see RemoteSession)
 //   GET  /remote/stream           JPEG stream of the main display (needs Screen Recording)
 //   POST /remote/input            mouse, scroll, keyboard, or text input (needs Accessibility)
 //   POST /permissions/request    trigger the macOS permission prompts on the Mac
@@ -55,6 +56,7 @@ import IOKit.ps
 import IOKit.pwr_mgt
 import Network
 import ScreenCaptureKit
+import VideoToolbox
 
 let listenPort: UInt16 = 47821
 let volumeStep = 100.0 / 16.0
@@ -576,7 +578,380 @@ final class ScreenStream: NSObject, SCStreamOutput, SCStreamDelegate {
 
 let screenStream = ScreenStream()
 
+// MARK: - Live control session (video out, input in, one connection)
+
+/// `GET /remote/session` upgrades to a two-way binary stream so input doesn't need a request per event.
+/// Every message is [type: UInt8][length: UInt32 BE][payload].
+///   Mac → phone  1 format  JSON {"codec","width","height","params":[base64 parameter sets]}
+///                2 video   [flags: UInt8, 1 = keyframe][sequence: UInt32 BE][length-prefixed NAL units]
+///                3 notice  JSON {"type":"inputError"|"error"|"replaced","message"}
+///                4 pointer [x: UInt16 BE][y: UInt16 BE], normalized to 0...65535
+///   phone → Mac 10 input   JSON, same as POST /remote/input
+///               11 keyframe request (empty)   12 ping (empty, answered with 12)   13 ack [sequence: UInt32 BE]
+final class RemoteSession: NSObject, SCStreamOutput, SCStreamDelegate {
+    private static let maxBitrate = 30_000_000.0
+    private static let minBitrate = 1_200_000.0
+
+    private let connection: NWConnection
+    private let maxWidth: Double
+    private let onEnd: () -> Void
+    private let queue = DispatchQueue(label: "macremote.session", qos: .userInteractive)
+
+    // Everything below is touched on `queue` only, except `inbox` and `ended` (main).
+    private var stream: SCStream?
+    private var encoder: VTCompressionSession?
+    private var codec = "hevc"
+    private var displayID = CGMainDisplayID()
+    private var displayBounds = CGRect.zero
+    private var latestFrame: CVPixelBuffer?
+    private var frameWaiting = false
+    private var forceKeyframe = true
+    private var lastTimestamp = CMTime.zero
+    private var frameGeneration = 0
+    private var sequence: UInt32 = 0
+    private var unacked: [(sequence: UInt32, sent: Date)] = []
+    private var baseLatency = 0.25
+    private var bitrate = 12_000_000.0
+    private var lastBitrateChange = Date()
+    private var lastHeard = Date()
+    private var lastPointer: (UInt16, UInt16)?
+    private var timer: DispatchSourceTimer?
+    private var stopped = false
+    private var inbox = Data()
+    private var ended = false
+
+    init(connection: NWConnection, maxWidth: Double, onEnd: @escaping () -> Void) {
+        self.connection = connection
+        self.maxWidth = maxWidth
+        self.onEnd = onEnd
+    }
+
+    func start() {
+        let head = "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: macremote\r\n\r\n"
+        connection.send(content: Data(head.utf8), completion: .contentProcessed { _ in })
+        receive()
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + 1, repeating: 1)
+        timer.setEventHandler { [weak self] in self?.tick() }
+        timer.resume()
+        queue.async { self.timer = timer }
+        Task {
+            do { try await startCapture() } catch {
+                finish(notice: "error", message: error.localizedDescription)
+            }
+        }
+    }
+
+    /// Main thread. Safe to call more than once.
+    func end() {
+        guard !ended else { return }
+        ended = true
+        releaseHeldMouseButtons()
+        connection.cancel()
+        queue.async {
+            self.stopped = true
+            self.timer?.cancel()
+            self.timer = nil
+            if let encoder = self.encoder { VTCompressionSessionInvalidate(encoder) }
+            self.encoder = nil
+            self.latestFrame = nil
+            if let stream = self.stream { Task { try? await stream.stopCapture() } }
+            self.stream = nil
+        }
+        log("live control ended")
+        onEnd()
+    }
+
+    /// Tells the phone why, then ends.
+    func finish(notice: String, message: String) {
+        send(3, json: ["type": notice, "message": message]) { DispatchQueue.main.async { self.end() } }
+    }
+
+    // MARK: Messages
+
+    private func send(_ type: UInt8, _ payload: Data, completion: (() -> Void)? = nil) {
+        var message = Data(capacity: payload.count + 5)
+        message.append(type)
+        withUnsafeBytes(of: UInt32(payload.count).bigEndian) { message.append(contentsOf: $0) }
+        message.append(payload)
+        connection.send(content: message, completion: .contentProcessed { [weak self] error in
+            if error != nil { DispatchQueue.main.async { self?.end() } }
+            completion?()
+        })
+    }
+
+    private func send(_ type: UInt8, json: [String: Any], completion: (() -> Void)? = nil) {
+        send(type, (try? JSONSerialization.data(withJSONObject: json)) ?? Data("{}".utf8), completion: completion)
+    }
+
+    private func receive() {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, done, error in
+            guard let self, !self.ended else { return }
+            if let data { self.inbox.append(data) }
+            guard self.drainInbox(), !done, error == nil else { return self.end() }
+            self.receive()
+        }
+    }
+
+    /// Returns false if the phone sent something malformed.
+    private func drainInbox() -> Bool {
+        while inbox.count >= 5 {
+            let header = [UInt8](inbox.prefix(5))
+            let length = header[1...4].reduce(0) { $0 << 8 | Int($1) }
+            guard length <= 65536 else { return false }
+            guard inbox.count >= 5 + length else { break }
+            let payload = Data(inbox.dropFirst(5).prefix(length))
+            inbox = Data(inbox.dropFirst(5 + length))
+            handle(header[0], payload)
+        }
+        return true
+    }
+
+    private func handle(_ type: UInt8, _ payload: Data) {
+        queue.async { self.lastHeard = Date() }
+        switch type {
+        case 10:
+            guard let json = (try? JSONSerialization.jsonObject(with: payload)) as? [String: Any] else { return }
+            if let error = postRemoteInput(json) {
+                send(3, json: ["type": "inputError", "message": error])
+            } else if ["move", "moveRelative"].contains(json["type"] as? String) {
+                let point = currentPointer()
+                queue.async { self.sendPointer(point) }
+            }
+        case 11:
+            queue.async {
+                self.forceKeyframe = true
+                self.encodeLatest()
+            }
+        case 12:
+            send(12, Data())
+        case 13 where payload.count == 4:
+            let sequence = payload.reduce(UInt32(0)) { $0 << 8 | UInt32($1) }
+            queue.async { self.acknowledge(sequence) }
+        default:
+            break
+        }
+    }
+
+    private func sendPointer(_ point: CGPoint) {
+        guard displayBounds.width > 0, displayBounds.height > 0 else { return }
+        func scaled(_ value: CGFloat) -> UInt16 { UInt16(min(max(value, 0), 1) * 65535) }
+        let x = scaled((point.x - displayBounds.minX) / displayBounds.width)
+        let y = scaled((point.y - displayBounds.minY) / displayBounds.height)
+        if let last = lastPointer, last == (x, y) { return }
+        lastPointer = (x, y)
+        send(4, Data([UInt8(x >> 8), UInt8(x & 255), UInt8(y >> 8), UInt8(y & 255)]))
+    }
+
+    // MARK: Capture
+
+    private func startCapture() async throws {
+        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        let mainID = CGMainDisplayID()
+        guard let display = content.displays.first(where: { $0.displayID == mainID }) ?? content.displays.first else {
+            throw AgentError("The Mac's display is asleep or unavailable.")
+        }
+        let filter = SCContentFilter(display: display, excludingWindows: [])
+        let width = min(Double(display.width) * Double(filter.pointPixelScale), maxWidth)
+        let height = width * Double(display.height) / Double(display.width)
+        let configuration = SCStreamConfiguration()
+        configuration.width = Int(width / 2) * 2
+        configuration.height = Int(height / 2) * 2
+        configuration.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+        configuration.colorSpaceName = CGColorSpace.sRGB
+        configuration.colorMatrix = CGDisplayStream.yCbCrMatrix_ITU_R_709_2
+        configuration.minimumFrameInterval = CMTime(value: 1, timescale: 60)
+        configuration.queueDepth = 5
+        configuration.showsCursor = true
+        let newStream = SCStream(filter: filter, configuration: configuration, delegate: self)
+        try newStream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
+        let ready: Bool = queue.sync {
+            guard !stopped else { return false }
+            displayID = display.displayID
+            displayBounds = CGDisplayBounds(display.displayID)
+            stream = newStream
+            return makeEncoder(width: configuration.width, height: configuration.height)
+        }
+        guard ready else { throw AgentError("Couldn't start the video encoder.") }
+        try await newStream.startCapture()
+        log("live control on (\(configuration.width)x\(configuration.height) \(codec))")
+    }
+
+    func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
+        guard type == .screen, !stopped, let pixels = sampleBuffer.imageBuffer,
+              let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false)
+                as? [[SCStreamFrameInfo: Any]],
+              let rawStatus = attachments.first?[.status] as? Int,
+              SCFrameStatus(rawValue: rawStatus) == .complete
+        else { return }
+        latestFrame = pixels
+        encodeLatest()
+        sendPointer(currentPointer())
+        // The screen only sends frames when it changes. Once it settles, encode the last frame again
+        // so text left soft by fast motion sharpens up.
+        frameGeneration += 1
+        let generation = frameGeneration
+        for delay in [0.12, 0.4] {
+            queue.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let self, self.frameGeneration == generation else { return }
+                self.encodeLatest()
+            }
+        }
+    }
+
+    func stream(_ stream: SCStream, didStopWithError error: Error) {
+        finish(notice: "error", message: "The Mac stopped sharing its screen: \(error.localizedDescription)")
+    }
+
+    // MARK: Encoding
+
+    private func makeEncoder(width: Int, height: Int) -> Bool {
+        let lowLatency = [kVTVideoEncoderSpecification_EnableLowLatencyRateControl: true] as CFDictionary
+        let choices: [(String, CMVideoCodecType, CFDictionary?)] = [
+            ("hevc", kCMVideoCodecType_HEVC, lowLatency), ("h264", kCMVideoCodecType_H264, lowLatency),
+            ("hevc", kCMVideoCodecType_HEVC, nil), ("h264", kCMVideoCodecType_H264, nil),
+        ]
+        for (name, type, specification) in choices {
+            var session: VTCompressionSession?
+            let result = VTCompressionSessionCreate(
+                allocator: nil, width: Int32(width), height: Int32(height), codecType: type,
+                encoderSpecification: specification, imageBufferAttributes: nil, compressedDataAllocator: nil,
+                outputCallback: nil, refcon: nil, compressionSessionOut: &session)
+            guard result == noErr, let session else { continue }
+            let properties: [CFString: Any] = [
+                kVTCompressionPropertyKey_RealTime: true,
+                kVTCompressionPropertyKey_AllowFrameReordering: false,
+                kVTCompressionPropertyKey_ExpectedFrameRate: 60,
+                kVTCompressionPropertyKey_MaxKeyFrameInterval: 3600,
+                kVTCompressionPropertyKey_AverageBitRate: Int(bitrate),
+                kVTCompressionPropertyKey_ColorPrimaries: kCVImageBufferColorPrimaries_ITU_R_709_2,
+                kVTCompressionPropertyKey_TransferFunction: kCVImageBufferTransferFunction_ITU_R_709_2,
+                kVTCompressionPropertyKey_YCbCrMatrix: kCVImageBufferYCbCrMatrix_ITU_R_709_2,
+            ]
+            for (key, value) in properties { VTSessionSetProperty(session, key: key, value: value as CFTypeRef) }
+            guard VTCompressionSessionPrepareToEncodeFrames(session) == noErr else {
+                VTCompressionSessionInvalidate(session)
+                continue
+            }
+            codec = name
+            encoder = session
+            return true
+        }
+        return false
+    }
+
+    /// The network is behind when the oldest unacknowledged frame has waited well past the usual round trip.
+    private var isCongested: Bool {
+        guard let oldest = unacked.first else { return false }
+        return Date().timeIntervalSince(oldest.sent) > baseLatency + 0.15
+    }
+
+    private func encodeLatest() {
+        guard !stopped, let encoder, let frame = latestFrame else { return }
+        // Skip before encoding, never after: dropping an encoded frame would corrupt the ones that follow.
+        if isCongested {
+            frameWaiting = true
+            return setBitrate(bitrate * 0.6, after: 0.5)
+        }
+        frameWaiting = false
+        var timestamp = CMClockGetTime(CMClockGetHostTimeClock())
+        if timestamp <= lastTimestamp { timestamp = lastTimestamp + CMTime(value: 1, timescale: 1000) }
+        lastTimestamp = timestamp
+        let options = forceKeyframe ? [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary : nil
+        forceKeyframe = false
+        VTCompressionSessionEncodeFrame(encoder, imageBuffer: frame, presentationTimeStamp: timestamp,
+                                        duration: .invalid, frameProperties: options, infoFlagsOut: nil) { [weak self] status, _, sample in
+            guard status == noErr, let sample else { return }
+            self?.queue.async { self?.sendVideo(sample) }
+        }
+    }
+
+    private func sendVideo(_ sample: CMSampleBuffer) {
+        guard !stopped, let block = CMSampleBufferGetDataBuffer(sample) else { return }
+        let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false) as? [[CFString: Any]]
+        let isKeyframe = !(attachments?.first?[kCMSampleAttachmentKey_NotSync] as? Bool ?? false)
+        if isKeyframe, let format = CMSampleBufferGetFormatDescription(sample) { sendFormat(format) }
+        let length = CMBlockBufferGetDataLength(block)
+        var units = Data(count: length)
+        let copied = units.withUnsafeMutableBytes {
+            CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: length, destination: $0.baseAddress!)
+        }
+        guard copied == noErr else { return }
+        sequence &+= 1
+        unacked.append((sequence, Date()))
+        var payload = Data([isKeyframe ? 1 : 0])
+        withUnsafeBytes(of: sequence.bigEndian) { payload.append(contentsOf: $0) }
+        payload.append(units)
+        send(2, payload)
+    }
+
+    private func sendFormat(_ format: CMFormatDescription) {
+        let read = codec == "hevc" ? CMVideoFormatDescriptionGetHEVCParameterSetAtIndex : CMVideoFormatDescriptionGetH264ParameterSetAtIndex
+        var count = 0
+        guard read(format, 0, nil, nil, &count, nil) == noErr else { return }
+        var sets: [String] = []
+        for index in 0..<count {
+            var pointer: UnsafePointer<UInt8>?
+            var size = 0
+            guard read(format, index, &pointer, &size, nil, nil) == noErr, let pointer else { return }
+            sets.append(Data(bytes: pointer, count: size).base64EncodedString())
+        }
+        let dimensions = CMVideoFormatDescriptionGetDimensions(format)
+        send(1, json: ["codec": codec, "width": dimensions.width, "height": dimensions.height, "params": sets])
+    }
+
+    // MARK: Pacing
+
+    private func acknowledge(_ acknowledged: UInt32) {
+        while let first = unacked.first, first.sequence <= acknowledged {
+            let latency = Date().timeIntervalSince(first.sent)
+            // Follow the best round trip closely, and drift up slowly if the route changes.
+            baseLatency = latency < baseLatency ? latency : min(baseLatency * 1.002, 1)
+            unacked.removeFirst()
+        }
+        if frameWaiting { encodeLatest() }
+    }
+
+    private func setBitrate(_ value: Double, after interval: TimeInterval) {
+        guard let encoder, Date().timeIntervalSince(lastBitrateChange) > interval else { return }
+        let clamped = min(max(value, Self.minBitrate), Self.maxBitrate)
+        lastBitrateChange = Date()
+        guard clamped != bitrate else { return }
+        bitrate = clamped
+        VTSessionSetProperty(encoder, key: kVTCompressionPropertyKey_AverageBitRate, value: Int(clamped) as CFTypeRef)
+    }
+
+    private func tick() {
+        let stalled = unacked.first.map { Date().timeIntervalSince($0.sent) > 12 } ?? false
+        let resized = stream != nil && CGDisplayBounds(displayID).size != displayBounds.size
+        if stalled || resized || Date().timeIntervalSince(lastHeard) > 12 {
+            // The phone reconnects by itself, which picks up a new display size.
+            return DispatchQueue.main.async { self.end() }
+        }
+        if !isCongested { setBitrate(bitrate * 1.25, after: 2) }
+    }
+}
+
+// MARK: - Remote input
+
 var remoteHeldMouseButtons: Set<CGMouseButton> = []
+private var lastPostedPointer: (point: CGPoint, at: Date)?
+
+/// Where the pointer is. A move we just posted takes a moment to show up in the system's answer,
+/// so trust our own position briefly; otherwise fast relative moves would lose distance.
+func currentPointer() -> CGPoint {
+    if let last = lastPostedPointer, Date().timeIntervalSince(last.at) < 0.1 { return last.point }
+    return CGEvent(source: nil)?.location ?? .zero
+}
+
+/// If the phone disappears mid-drag, don't leave the Mac with a button held down.
+func releaseHeldMouseButtons() {
+    for button in remoteHeldMouseButtons {
+        CGEvent(mouseEventSource: nil, mouseType: button == .right ? .rightMouseUp : .leftMouseUp,
+                mouseCursorPosition: currentPointer(), mouseButton: button)?.post(tap: .cghidEventTap)
+    }
+    remoteHeldMouseButtons.removeAll()
+}
 
 func inputFlags(_ value: Any?) -> CGEventFlags {
     let names: [String]
@@ -663,12 +1038,20 @@ func postRemoteInput(_ json: [String: Any]) -> String? {
     let pointerTypes: Set = ["move", "down", "up", "click", "doubleClick"]
 
     if pointerTypes.contains(type) {
-        guard let bounds = inputDisplayBounds(json),
-              let normalizedX = normalizedInputCoordinate(json["x"]),
-              let normalizedY = normalizedInputCoordinate(json["y"])
-        else { return "x and y must be normalized numbers in 0...1" }
-        let point = CGPoint(x: bounds.minX + normalizedX * bounds.width,
+        let point: CGPoint
+        if json["x"] == nil, json["y"] == nil, type != "move" {
+            point = currentPointer()  // trackpad clicks happen wherever the pointer already is
+        } else {
+            guard let bounds = inputDisplayBounds(json),
+                  let normalizedX = normalizedInputCoordinate(json["x"]),
+                  let normalizedY = normalizedInputCoordinate(json["y"])
+            else { return "x and y must be normalized numbers in 0...1" }
+            point = CGPoint(x: bounds.minX + normalizedX * bounds.width,
                             y: bounds.minY + normalizedY * bounds.height)
+            lastPostedPointer = (point, Date())
+        }
+        let flags = inputFlags(json["modifiers"])
+        let clickCount = Int64(min(max((json["clickCount"] as? NSNumber)?.intValue ?? 1, 1), 3))
 
         switch type {
         case "move":
@@ -688,12 +1071,16 @@ func postRemoteInput(_ json: [String: Any]) -> String? {
             default: mouseType = .leftMouseDown
             }
             guard let event = CGEvent(mouseEventSource: source, mouseType: mouseType, mouseCursorPosition: point, mouseButton: button) else { return "Couldn't create mouse event." }
+            event.setIntegerValueField(.mouseEventClickState, value: clickCount)
+            if !flags.isEmpty { event.flags = flags }
             event.post(tap: .cghidEventTap)
             if type == "down" { remoteHeldMouseButtons.insert(button) }
             if type == "up" { remoteHeldMouseButtons.remove(button) }
             if type == "click" {
                 let upType: CGEventType = button == .right ? .rightMouseUp : .leftMouseUp
                 guard let up = CGEvent(mouseEventSource: source, mouseType: upType, mouseCursorPosition: point, mouseButton: button) else { return "Couldn't create mouse event." }
+                up.setIntegerValueField(.mouseEventClickState, value: clickCount)
+                if !flags.isEmpty { up.flags = flags }
                 up.post(tap: .cghidEventTap)
             }
         case "doubleClick":
@@ -721,8 +1108,11 @@ func postRemoteInput(_ json: [String: Any]) -> String? {
               dx.isFinite, dy.isFinite,
               abs(dx) <= 10000, abs(dy) <= 10000
         else { return "dx and dy must be finite numbers" }
-        let currentPoint = CGEvent(source: source)?.location ?? .zero
-        let point = CGPoint(x: currentPoint.x + dx, y: currentPoint.y + dy)
+        let currentPoint = currentPointer()
+        let bounds = CGDisplayBounds(CGMainDisplayID())  // the display the phone is showing
+        let point = CGPoint(x: min(max(currentPoint.x + dx, bounds.minX), bounds.maxX - 1),
+                            y: min(max(currentPoint.y + dy, bounds.minY), bounds.maxY - 1))
+        lastPostedPointer = (point, Date())
         let dragButton = remoteHeldMouseButtons.contains(.right) ? CGMouseButton.right
             : remoteHeldMouseButtons.contains(.left) ? .left : nil
         let mouseType: CGEventType = dragButton == .right ? .rightMouseDragged
@@ -1496,8 +1886,9 @@ final class Server {
     var listeners: [String: NWListener] = [:]
     var connections: [ObjectIdentifier: NWConnection] = [:]
     var cleanups: [ObjectIdentifier: () -> Void] = [:]
+    var remoteSession: RemoteSession?
 
-    static let getRoutes: Set = ["/status", "/capabilities", "/nowplaying", "/alerts/photo", "/alerts/history", "/clipboard", "/shortcuts", "/screenshot", "/camera/stream", "/remote/stream"]
+    static let getRoutes: Set = ["/status", "/capabilities", "/nowplaying", "/alerts/photo", "/alerts/history", "/clipboard", "/shortcuts", "/screenshot", "/camera/stream", "/remote/stream", "/remote/session"]
     static let postRoutes: Set = ["/lock", "/volume/up", "/volume/down", "/volume/set", "/mute",
                                   "/brightness/up", "/brightness/down", "/brightness/set", "/brightness/watch",
                                   "/alerts/battery", "/alerts/test", "/alerts/clear", "/push/register", "/power/sleep", "/power/restart", "/power/shutdown",
@@ -1518,7 +1909,9 @@ final class Server {
     /// reconnecting), so failures retry instead of exiting.
     func listen(on address: String) {
         guard let ip = IPv4Address(address) else { return log("bad bind address \(address)") }
-        let parameters = NWParameters.tcp
+        let tcp = NWProtocolTCP.Options()
+        tcp.noDelay = true  // input and video frames go out immediately
+        let parameters = NWParameters(tls: nil, tcp: tcp)
         parameters.allowLocalEndpointReuse = true
         parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(ip), port: NWEndpoint.Port(rawValue: listenPort)!)
         let retry = { [weak self] in
@@ -1831,6 +2224,22 @@ final class Server {
 
         case ("GET", "/remote/stream"):
             streamScreen(to: connection, fail: fail)
+
+        case ("GET", "/remote/session"):
+            guard CGPreflightScreenCaptureAccess() else {
+                return fail(503, "Screen Recording is off for Mac Remote Agent. On the Mac: System Settings → Privacy & Security → Screen & System Audio Recording.")
+            }
+            remoteSession?.finish(notice: "replaced", message: "Live control was opened somewhere else.")
+            let maxWidth = min(max(request.query["maxWidth"].flatMap(Double.init) ?? 2560, 640), 3840)
+            var session: RemoteSession!
+            session = RemoteSession(connection: connection, maxWidth: maxWidth) { [weak self, weak connection] in
+                if let connection { self?.cleanups[ObjectIdentifier(connection)] = nil }
+                if self?.remoteSession === session { self?.remoteSession = nil }
+                session = nil
+            }
+            remoteSession = session
+            cleanups[ObjectIdentifier(connection)] = { [weak session] in session?.end() }
+            session.start()
 
         case ("POST", "/remote/input"):
             guard let error = postRemoteInput(request.json) else {

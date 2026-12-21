@@ -11,16 +11,35 @@ iPhone app / widget / Control Center ──Tailscale──▶ agent on your Mac 
 
 - **Controls:** lock, volume, mute, brightness, keep awake, display on/off, sleep, restart, shut down, find my Mac
 - **Media:** what's playing, with play/pause, next and previous
-- **View:** live screen with mouse and keyboard control, webcam, screenshots
+- **Live control:** your Mac's screen with a trackpad and Mac keyboard, edge to edge, on any iPhone. Fold an iPhone Duo halfway and it works like a tiny laptop.
+- **View:** webcam and screenshots
 - **Send to Mac:** clipboard, links, spoken text, Mac Shortcuts
 - **Brightness alerts:** set the brightness to 0 and get a notification if someone at the Mac turns it up, with an optional webcam photo and automatic lock. Photos stay on the Mac and you view them in the app.
 - **Battery alerts:** low battery and finished charging
 - **Widget and Control Center buttons:** status, lock, mute, volume, brightness, play/pause
 
+## Live control
+
+The Mac sends hardware-encoded H.265 video (H.264 as a fallback) at up to 60 frames per second, and lowers the quality by itself on a slow connection. Your touches go back over the same connection.
+
+| iPhone | Layout |
+| --- | --- |
+| Any iPhone, upright | Mac on top, keyboard and trackpad below. Tap the full-screen button to hide them. |
+| Any iPhone, sideways | Full screen, with an optional see-through Mac keyboard |
+| iPhone Duo, open | The same as above, on the larger display |
+| iPhone Duo, half folded | Mac on the upright half, keyboard and trackpad on the flat half. Held like a book, they sit side by side. |
+
+- **Trackpad:** move to point, tap to click, double-tap to double-click, hold then move to drag, two fingers to scroll, two-finger tap to right-click. In full screen the whole picture is the trackpad.
+- **Zoom:** pinch the picture, or tap the arrows to fill the display. The picture follows the pointer, and three fingers move it.
+- **Modifier keys:** tap ⌘ (or ⇧ ⌃ ⌥) for the next key or click, tap again to keep it on, or hold it while you press another key.
+- **iPhone keyboard:** use it for other languages and accents. **⋯** also has direct touch, view only, and clipboard copy in both directions.
+
+The Mac keyboard uses the US layout. Live control asks for Face ID or your passcode each time you open it, shows the main display only, and doesn't play the Mac's sound.
+
 ## What you need
 
-- A Mac on macOS 14 or later, with a full install of [Xcode](https://developer.apple.com/xcode/) (opened once, so it finishes its setup)
-- An iPhone on iOS 18 or later
+- A Mac on macOS 14 or later, with a full install of [Xcode](https://developer.apple.com/xcode/) (27.1 or later, opened once so it finishes its setup)
+- An iPhone on iOS 18 or later (folding layouts need iOS 27.1)
 - Tailscale on both, signed in to the same tailnet
 - [XcodeGen](https://github.com/yonaskolb/XcodeGen): `brew install xcodegen`
 - An Apple account added in Xcode → Settings → Accounts. A free one works for everything except phone alerts, but its builds expire after 7 days. Alerts need the paid Apple Developer Program.
