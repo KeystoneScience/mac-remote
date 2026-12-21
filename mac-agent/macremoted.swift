@@ -14,7 +14,7 @@
 //   POST /mute                   toggle mute
 //   POST /brightness/up|down     ±1/16 built-in display brightness
 //   POST /brightness/set?level=N set built-in display brightness 0-100
-//   POST /brightness/watch {"on","attachPhoto","lockOnChange","level"}  ("level" sets brightness first, e.g. 0)  alert the phone if someone at the Mac changes brightness
+//   POST /brightness/watch {"on","attachPhoto","lockOnChange","level"}  ("level" sets brightness first; 0 also blacks out external monitors)  alert the phone if someone at the Mac changes brightness
 //   POST /alerts/battery?on=1|0  low-battery / finished-charging alerts to the phone
 //   POST /alerts/test            send a test alert to the phone
 //   GET  /nowplaying             {"title","artist","album","app","playing","duration","elapsed","artwork"(base64)}
@@ -1507,6 +1507,10 @@ struct AgentSettings: Codable {
     var brightnessWatch = BrightnessWatch()
     var batteryAlerts = true
     var pushTokens: [String] = []
+    /// External monitors are blacked out along with the built-in screen.
+    var monitorsDark = false
+    /// Brightness (0-1) to give back to monitors that were dimmed, by display UUID.
+    var monitorLevels: [String: Float] = [:]
 
     init() {}
 
@@ -1515,6 +1519,8 @@ struct AgentSettings: Codable {
         brightnessWatch = (try? container.decodeIfPresent(BrightnessWatch.self, forKey: .brightnessWatch)) ?? BrightnessWatch()
         batteryAlerts = (try? container.decodeIfPresent(Bool.self, forKey: .batteryAlerts)) ?? true
         pushTokens = (try? container.decodeIfPresent([String].self, forKey: .pushTokens)) ?? []
+        monitorsDark = (try? container.decodeIfPresent(Bool.self, forKey: .monitorsDark)) ?? false
+        monitorLevels = (try? container.decodeIfPresent([String: Float].self, forKey: .monitorLevels)) ?? [:]
     }
 }
 
@@ -1544,6 +1550,120 @@ func durationText(minutes: Int) -> String {
     minutes >= 60 ? "\(minutes / 60)h \(minutes % 60)m" : "\(minutes)m"
 }
 
+// MARK: - Monitor blackout
+
+/// "Go dark" for external monitors, most of which macOS can't dim. Their color table is set to all
+/// black, which happens after the picture is composed: the Mac stays awake and unlocked, and apps,
+/// screenshots and live control still see the normal screen. Monitors macOS can dim (Apple, some LG)
+/// are also turned down to 0. If the agent quits, macOS puts the color tables back by itself.
+final class MonitorBlackout {
+    private var timer: Timer?
+    /// Until then, readings may still be settling after a change or a display waking up.
+    private var settlingUntil = Date.distantPast
+    private let canDim = displayServices.flatMap { dlsym($0, "DisplayServicesCanChangeBrightness") }
+        .map { unsafeBitCast($0, to: (@convention(c) (CGDirectDisplayID) -> Bool).self) }
+
+    /// Call at launch. Carries on with a blackout that was active when the agent last stopped.
+    func resume() {
+        settlingUntil = Date().addingTimeInterval(4)
+        tick()
+        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.tick() }
+    }
+
+    func start() {
+        settings.monitorsDark = true
+        settlingUntil = Date().addingTimeInterval(4)
+        apply()
+        saveSettings()
+        log("monitors dark: \(monitors().count)")
+    }
+
+    func end() {
+        guard settings.monitorsDark else { return }
+        settings.monitorsDark = false
+        CGDisplayRestoreColorSyncSettings()
+        restoreLevels()
+        saveSettings()
+        log("monitors back on")
+    }
+
+    /// The new level (0-100) if someone turned a dimmed monitor back up.
+    func raisedLevel() -> Int? {
+        guard settings.monitorsDark, Date() > settlingUntil else { return nil }
+        return monitors().filter { settings.monitorLevels[uuid($0)] != nil && CGDisplayIsAsleep($0) == 0 }
+            .compactMap(level).map { Int(($0 * 100).rounded()) }.filter { $0 >= 2 }.max()
+    }
+
+    private func tick() {
+        guard settings.monitorsDark else {
+            if !settings.monitorLevels.isEmpty, restoreLevels() { saveSettings() }  // one was unplugged; it's back
+            return
+        }
+        if monitors().contains(where: { CGDisplayIsAsleep($0) != 0 }) { settlingUntil = Date().addingTimeInterval(6) }
+        let builtInRaised = Date() > settlingUntil && (builtInBrightness() ?? 0) >= 2
+        if !settings.brightnessWatch.armed || builtInRaised || raisedLevel() != nil {
+            brightnessWatcher.check()  // alert before the evidence is gone
+            return end()
+        }
+        apply()  // waking, reconnecting or Night Shift can bring the picture back
+    }
+
+    private func apply() {
+        for display in monitors() where CGDisplayIsAsleep(display) == 0 {
+            if peakOutput(display) > 0.001 {
+                var black: [CGGammaValue] = [0, 0]
+                CGSetDisplayTransferByTable(display, 2, &black, &black, &black)
+            }
+            guard canDim?(display) == true, let current = level(display), current > 0.005 else { continue }
+            let id = uuid(display)
+            if settings.monitorLevels[id] == nil {
+                settings.monitorLevels[id] = current
+                saveSettings()
+            }
+            _ = brightnessSetter?(display, 0)
+        }
+    }
+
+    /// Returns true if anything was restored. Unplugged monitors keep their entry for later.
+    @discardableResult
+    private func restoreLevels() -> Bool {
+        var restored = false
+        for display in monitors() {
+            guard let saved = settings.monitorLevels[uuid(display)], brightnessSetter?(display, saved) == 0 else { continue }
+            settings.monitorLevels[uuid(display)] = nil
+            restored = true
+        }
+        return restored
+    }
+
+    private func monitors() -> [CGDirectDisplayID] {
+        var ids = [CGDirectDisplayID](repeating: 0, count: 16)
+        var count: UInt32 = 0
+        CGGetOnlineDisplayList(16, &ids, &count)
+        return ids.prefix(Int(count)).filter { CGDisplayIsBuiltin($0) == 0 }
+    }
+
+    private func level(_ display: CGDirectDisplayID) -> Float? {
+        var value: Float = -1
+        guard let get = brightnessGetter, get(display, &value) == 0, value >= 0, value <= 1 else { return nil }
+        return value
+    }
+
+    private func peakOutput(_ display: CGDirectDisplayID) -> Float {
+        var red = [CGGammaValue](repeating: 0, count: 256), green = red, blue = red
+        var count: UInt32 = 0
+        guard CGGetDisplayTransferByTable(display, 256, &red, &green, &blue, &count) == .success else { return 1 }
+        return (red + green + blue).max() ?? 1
+    }
+
+    private func uuid(_ display: CGDirectDisplayID) -> String {
+        guard let id = CGDisplayCreateUUIDFromDisplayID(display)?.takeRetainedValue() else { return "\(display)" }
+        return CFUUIDCreateString(nil, id) as String
+    }
+}
+
+let monitorBlackout = MonitorBlackout()
+
 // MARK: - Brightness watcher
 
 /// While armed, checks the built-in panel every second. A change only counts when someone used
@@ -1566,14 +1686,19 @@ final class BrightnessWatcher {
         saveSettings()
     }
 
-    private func check() {
+    func check() {
         let watch = settings.brightnessWatch
         guard watch.armed, !alertInFlight,
               Date().timeIntervalSince(lastAlertAt) >= 60,
-              let current = builtInBrightness(),
-              abs(current - watch.baseline) >= 2,
               (idleSeconds() ?? 0) <= 30
         else { return }
+        let builtIn = builtInBrightness()
+        let monitor = monitorBlackout.raisedLevel()
+        let current: Int
+        if let builtIn, abs(builtIn - watch.baseline) >= 2 { current = builtIn }
+        else if let monitor { current = monitor }
+        else { return }
+        let changedMonitor = current != builtIn
 
         alertInFlight = true
         let detectedAt = Date()
@@ -1585,9 +1710,9 @@ final class BrightnessWatcher {
 
         // Let the change settle (keys animate) so the alert reports where it ended up.
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
-            let final = builtInBrightness() ?? current
+            let final = changedMonitor ? current : builtInBrightness() ?? current
             let from = settings.brightnessWatch.baseline
-            settings.brightnessWatch.baseline = final
+            if !changedMonitor { settings.brightnessWatch.baseline = final }
             settings.brightnessWatch.lastAlert = BrightnessAlert(from: from, to: final, at: detectedAt)
             saveSettings()
             self.lastAlertAt = detectedAt
@@ -2083,9 +2208,11 @@ final class Server {
                     settings.brightnessWatch.since = Date()
                     settings.brightnessWatch.lastAlert = nil
                     log("brightness watch armed at \(level)%")
+                    if level == 0, json["level"] != nil { monitorBlackout.start() }
                 } else {
                     settings.brightnessWatch.armed = false
                     log("brightness watch off")
+                    monitorBlackout.end()
                 }
             }
             saveSettings()
@@ -2346,6 +2473,7 @@ if CommandLine.arguments.contains("--selftest") {
 let server = Server(token: loadToken(), config: loadConfig())
 server.start()
 brightnessWatcher.start()
+monitorBlackout.resume()
 batteryMonitor.start()
 log("phone alerts: \(push.isConfigured ? "APNs, \(settings.pushTokens.count) device(s)" : "off (no apns.json/apns.p8)")")
 RunLoop.main.run()
