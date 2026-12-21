@@ -57,7 +57,7 @@ enum PushRegistration {
     }
 
     static func upload(_ token: String) async {
-        for profile in RemoteConfig.profiles {
+        for profile in ComputerStore.profiles {
             // Macs running an older agent answer 404; that's fine.
             _ = try? await MacRemote.fetch("push/register", method: "POST", json: ["token": token], profile: profile)
         }

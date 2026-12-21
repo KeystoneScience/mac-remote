@@ -114,7 +114,17 @@ This blocks **all** incoming Tailscale connections to the Mac except the phone's
 
 ## More than one Mac
 
-Install the agent on each Mac. On the Mac you build from, set `REMOTE_SSH_ALIASES` and `REMOTE_DISPLAY_NAMES` in `ios/local.env`, then rerun `./configure.sh` and reinstall the app. It reads each Mac's token over SSH, so SSH keys must already work.
+The cards at the top of the app are your computers. To add one:
+
+1. Install the agent on that Mac (step 1 above).
+2. Run `./pair.sh` in `mac-agent`. It shows a QR code.
+3. In the app, tap **Add → Scan code**. You can also run `./pair.sh --copy` and paste the code, or type the details.
+
+The app checks that the Mac answers before saving it. The code contains that Mac's token, so keep it private. Touch and hold a card to rename or remove a computer. The widget and Control Center buttons control the first one.
+
+Phone alerts from another Mac need `setup-push.sh` run there too.
+
+You can also build Macs into the app: set `REMOTE_SSH_ALIASES` and `REMOTE_DISPLAY_NAMES` in `ios/local.env` and rerun `./configure.sh`. It reads each Mac's token over SSH, so SSH keys must already work.
 
 ## Updating and removing
 
@@ -128,7 +138,8 @@ Whoever holds the token and can connect from an allowed address can see and cont
 - Traffic is plain HTTP inside Tailscale's encrypted tunnel. The agent listens only on the Mac itself and its Tailscale address, never on Wi-Fi.
 - Every request except a data-free health check needs the token.
 - The token is built into the app. Don't share your built app, `ios/Shared/RemoteConfig.swift` or either `local.env`. Git ignores those files.
-- To replace the token, delete `~/Library/Application Support/MacRemote/token`, run `install.sh` and `configure.sh`, and reinstall the app.
+- Macs you add in the app are saved in the iPhone's Keychain, and only Tailscale addresses are accepted.
+- To replace the token, delete `~/Library/Application Support/MacRemote/token`, run `install.sh` and `configure.sh`, and reinstall the app. For a Mac you added in the app, run `pair.sh` and scan again instead.
 
 ## Troubleshooting
 

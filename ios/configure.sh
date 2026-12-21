@@ -85,7 +85,7 @@ PY
   echo "MACREMOTE_BUNDLE_ID = $BUNDLE_ID"
   echo "CODE_SIGN_STYLE = Automatic"
   if [[ "${PUSH:-1}" == 0 ]]; then
-    echo "MACREMOTE_ENTITLEMENTS ="
+    echo "MACREMOTE_ENTITLEMENTS = Shared/Keychain.entitlements"
   else
     echo "MACREMOTE_ENTITLEMENTS = App/MacRemote.entitlements"
   fi

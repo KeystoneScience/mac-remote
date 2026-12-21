@@ -112,4 +112,5 @@ curl -fsS "http://127.0.0.1:$PORT/health" >/dev/null && echo "Agent running."
 "$TAILSCALE" serve --https=8443 off >/dev/null 2>&1 || true
 "$TAILSCALE" serve --tcp=8780 off >/dev/null 2>&1 || true
 
-echo "If you have not yet (one time): sudo $HERE/firewall.sh"
+echo "To add this Mac to the iPhone app: $HERE/pair.sh"
+echo "Optional, one time: sudo $HERE/firewall.sh"

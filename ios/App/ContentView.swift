@@ -5,6 +5,13 @@ struct ContentView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var selectedProfileID = MacRemote.selectedProfile.id
     @State private var snapshot = MacRemote.snapshot
+    @State private var profiles = ComputerStore.profiles
+    /// Last known state of the computers that aren't selected, for their cards.
+    @State private var otherSnapshots: [String: MacSnapshot] = [:]
+    @State private var showAddComputer = false
+    @State private var renaming: MacRemoteProfile?
+    @State private var newName = ""
+    @State private var removing: MacRemoteProfile?
     @State private var busy = false
     @State private var showCamera = false
     @State private var showScreenshot = false
@@ -25,6 +32,12 @@ struct ContentView: View {
         var paused: Bool
     }
 
+    private struct OthersPoll: Equatable {
+        var ids: [String]
+        var selectedID: String
+        var active: Bool
+    }
+
     private struct AlertsSheet: Identifiable {
         let id = UUID()
         var focusID: String?
@@ -32,14 +45,26 @@ struct ContentView: View {
 
     private var status: MacStatus? { snapshot.status }
     private var selectedProfile: MacRemoteProfile {
-        RemoteConfig.profiles.first(where: { $0.id == selectedProfileID }) ?? RemoteConfig.defaultProfile
+        profiles.first(where: { $0.id == selectedProfileID }) ?? profiles[0]
     }
 
     var body: some View {
         NavigationStack {
             ScrollViewReader { proxy in
             List {
-                Section { StatusCard(snapshot: snapshot) }
+                Section {
+                    ComputerPicker(profiles: profiles, selectedID: selectedProfile.id,
+                                   snapshots: otherSnapshots.merging([selectedProfile.id: snapshot]) { $1 },
+                                   onSelect: { selectedProfileID = $0.id },
+                                   onAdd: { showAddComputer = true },
+                                   onRename: { newName = $0.name; renaming = $0 },
+                                   onRemove: { removing = $0 })
+                        .listRowInsets(EdgeInsets())
+                        .listRowBackground(Color.clear)
+                }
+                .listSectionSpacing(12)
+
+                Section { StatusCard(profile: selectedProfile, snapshot: snapshot) }
 
                 Section("Controls") {
                     Grid(horizontalSpacing: 10, verticalSpacing: 10) {
@@ -158,34 +183,10 @@ struct ContentView: View {
             #endif
             }
             .navigationTitle("Mac Remote")
-            .toolbar {
-                ToolbarItem(placement: .principal) {
-                    Menu {
-                        ForEach(RemoteConfig.profiles) { profile in
-                            Button {
-                                selectedProfileID = profile.id
-                            } label: {
-                                if profile.id == selectedProfileID {
-                                    Label(profile.name, systemImage: "checkmark")
-                                } else {
-                                    Text(profile.name)
-                                }
-                            }
-                        }
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "laptopcomputer")
-                            Text(selectedProfile.name)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.75)
-                        }
-                        .font(.headline)
-                    }
-                    .accessibilityLabel("Selected computer: \(selectedProfile.name)")
-                }
-            }
             .refreshable {
+                async let others: Void = refreshOthers()
                 snapshot = await MacRemote.refresh(for: selectedProfile)
+                await others
             }
             .task(id: selectedProfileID) {
                 let profile = selectedProfile
@@ -193,8 +194,9 @@ struct ContentView: View {
                 guard !Task.isCancelled, selectedProfileID == profile.id else { return }
                 snapshot = refreshed
             }
-            .onChange(of: selectedProfileID) { _, profileID in
-                guard let profile = RemoteConfig.profiles.first(where: { $0.id == profileID }) else { return }
+            .onChange(of: selectedProfileID) { previousID, profileID in
+                guard let profile = profiles.first(where: { $0.id == profileID }) else { return }
+                otherSnapshots[previousID] = snapshot
                 MacRemote.select(profile)
                 snapshot = MacRemote.snapshot(for: profile)
             }
@@ -208,6 +210,34 @@ struct ContentView: View {
                         snapshot = refreshed
                     }
                 }
+            }
+            // Keeps the other cards' online state current while the app is open.
+            .task(id: OthersPoll(ids: profiles.map(\.id), selectedID: selectedProfileID, active: scenePhase == .active)) {
+                guard scenePhase == .active else { return }
+                while !Task.isCancelled {
+                    await refreshOthers()
+                    try? await Task.sleep(for: .seconds(60))
+                }
+            }
+            .sheet(isPresented: $showAddComputer) {
+                AddComputerView { profile in
+                    profiles = ComputerStore.profiles
+                    selectedProfileID = profile.id
+                    show("Added \(profile.name)")
+                    Task { await PushRegistration.uploadSaved() }
+                }
+            }
+            .alert("Rename computer", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }), presenting: renaming) { profile in
+                TextField("Name", text: $newName)
+                Button("Save") { rename(profile) }
+                Button("Cancel", role: .cancel) {}
+            }
+            .confirmationDialog(removing.map { "Remove \($0.name)?" } ?? "",
+                                isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
+                                titleVisibility: .visible, presenting: removing) { profile in
+                Button("Remove", role: .destructive) { remove(profile) }
+            } message: { _ in
+                Text("This only removes it from this iPhone. The Mac keeps running its agent, and you can add it again.")
             }
             // Restarts whenever the Mac, foreground state or full-screen views change, so the loop
             // never runs on a stale copy of those values.
@@ -429,6 +459,35 @@ struct ContentView: View {
         }
     }
 
+    // MARK: Computers
+
+    private func refreshOthers() async {
+        await withTaskGroup(of: (String, MacSnapshot).self) { group in
+            for profile in profiles where profile.id != selectedProfileID {
+                group.addTask { (profile.id, await MacRemote.refresh(for: profile)) }
+            }
+            for await (id, snapshot) in group { otherSnapshots[id] = snapshot }
+        }
+    }
+
+    private func rename(_ profile: MacRemoteProfile) {
+        let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        do {
+            try ComputerStore.rename(profile, to: String(name.prefix(40)))
+            profiles = ComputerStore.profiles
+        } catch { show(MacRemote.describe(error)) }
+    }
+
+    private func remove(_ profile: MacRemoteProfile) {
+        do {
+            try ComputerStore.remove(profile)
+            profiles = ComputerStore.profiles
+            otherSnapshots[profile.id] = nil
+            if !profiles.contains(where: { $0.id == selectedProfileID }) { selectedProfileID = profiles[0].id }
+        } catch { show(MacRemote.describe(error)) }
+    }
+
     private func loadNowPlaying() async {
         guard let info = try? await MacRemote.nowPlaying(), !Task.isCancelled else { return }
         nowPlaying = info
@@ -618,13 +677,14 @@ struct ContentView: View {
 }
 
 struct StatusCard: View {
+    let profile: MacRemoteProfile
     let snapshot: MacSnapshot
 
     var body: some View {
         let status = snapshot.status
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Label(status?.name ?? "Mac", systemImage: "laptopcomputer").font(.headline)
+                Label(profile.name, systemImage: ComputerPicker.symbol(profile, status)).font(.headline)
                 Spacer()
                 if status?.keepAwake == true {
                     Image(systemName: "cup.and.saucer.fill").foregroundStyle(.brown)

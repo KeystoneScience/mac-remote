@@ -492,7 +492,8 @@ enum MacRemote {
 
     static var selectedProfile: MacRemoteProfile {
         let selectedID = defaults.string(forKey: selectedProfileKey)
-        return RemoteConfig.profiles.first(where: { $0.id == selectedID }) ?? RemoteConfig.defaultProfile
+        let profiles = ComputerStore.profiles
+        return profiles.first(where: { $0.id == selectedID }) ?? profiles[0]
     }
 
     static func select(_ profile: MacRemoteProfile) {

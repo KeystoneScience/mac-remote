@@ -26,12 +26,15 @@ targets:
         CODE_SIGN_STYLE: $(MACREMOTE_APP_SIGN_STYLE)
         CODE_SIGN_IDENTITY: Apple Development
         PROVISIONING_PROFILE_SPECIFIER: $(MACREMOTE_APP_PROFILE)
-        # Empty when PUSH=0 (free Apple accounts can't sign the push entitlement).
+        # Without push when PUSH=0 (free Apple accounts can't sign that entitlement).
         CODE_SIGN_ENTITLEMENTS: $(MACREMOTE_ENTITLEMENTS)
     info:
       path: App/Info.plist
       properties:
         CFBundleDisplayName: Mac Remote
+        # Where added Macs are kept, shared by the app and its extensions.
+        MacRemoteKeychainGroup: $(AppIdentifierPrefix)$(MACREMOTE_BUNDLE_ID).shared
+        NSCameraUsageDescription: Scan the code from a Mac to add it.
         UILaunchScreen: {}
         UIRequiresFullScreen: false
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
@@ -48,10 +51,13 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(MACREMOTE_BUNDLE_ID).widget
+        CODE_SIGN_ENTITLEMENTS: Shared/Keychain.entitlements
     info:
       path: Widget/Info.plist
       properties:
         CFBundleDisplayName: Mac Remote
+        # Where added Macs are kept, shared by the app and its extensions.
+        MacRemoteKeychainGroup: $(AppIdentifierPrefix)$(MACREMOTE_BUNDLE_ID).shared
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
         NSExtension:
@@ -59,14 +65,17 @@ targets:
   MacRemoteNotify:
     type: app-extension
     platform: iOS
-    sources: [Notify, Shared/MacRemoteCore.swift, Shared/RemoteConfig.swift]
+    sources: [Notify, Shared/MacRemoteCore.swift, Shared/ComputerStore.swift, Shared/RemoteConfig.swift]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(MACREMOTE_BUNDLE_ID).notify
+        CODE_SIGN_ENTITLEMENTS: Shared/Keychain.entitlements
     info:
       path: Notify/Info.plist
       properties:
         CFBundleDisplayName: Mac Remote
+        # Where added Macs are kept, shared by the app and its extensions.
+        MacRemoteKeychainGroup: $(AppIdentifierPrefix)$(MACREMOTE_BUNDLE_ID).shared
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
         NSExtension:
