@@ -120,3 +120,7 @@ Whoever holds the token and can connect from an allowed address can see and cont
 A sleeping Mac can't be woken from the app. Brightness control works on built-in displays only. Brightness, Now Playing and locking rely on private macOS interfaces, so a macOS update may break them.
 
 The API is documented at the top of [`macremoted.swift`](mac-agent/macremoted.swift).
+
+## License
+
+[MIT](LICENSE)
