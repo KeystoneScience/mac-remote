@@ -1,0 +1,122 @@
+# Mac Remote
+
+Control your Mac from your iPhone over [Tailscale](https://tailscale.com). A small agent runs on the Mac, and an iPhone app, widget and Control Center buttons talk to it directly. There is no cloud server in between.
+
+```
+iPhone app / widget / Control Center ──Tailscale──▶ agent on your Mac (port 47821)
+                                     ◀──Apple push── optional alerts
+```
+
+## What it does
+
+- **Controls:** lock, volume, mute, brightness, keep awake, display on/off, sleep, restart, shut down, find my Mac
+- **Media:** what's playing, with play/pause, next and previous
+- **View:** live screen with mouse and keyboard control, webcam, screenshots
+- **Send to Mac:** clipboard, links, spoken text, Mac Shortcuts
+- **Brightness alerts:** set the brightness to 0 and get a notification if someone at the Mac turns it up, with an optional webcam photo and automatic lock. Photos stay on the Mac and you view them in the app.
+- **Battery alerts:** low battery and finished charging
+- **Widget and Control Center buttons:** status, lock, mute, volume, brightness, play/pause
+
+## What you need
+
+- A Mac on macOS 14 or later, with a full install of [Xcode](https://developer.apple.com/xcode/) (opened once, so it finishes its setup)
+- An iPhone on iOS 18 or later
+- Tailscale on both, signed in to the same tailnet
+- [XcodeGen](https://github.com/yonaskolb/XcodeGen): `brew install xcodegen`
+- An Apple account added in Xcode → Settings → Accounts. A free one works for everything except phone alerts, but its builds expire after 7 days. Alerts need the paid Apple Developer Program.
+
+There is no App Store download: you build the app yourself, because it contains your own Mac's address and token.
+
+## Install
+
+### 1. The Mac agent
+
+```sh
+git clone https://github.com/KeystoneScience/mac-remote.git
+cd mac-remote/mac-agent
+cp local.env.example local.env
+open -e local.env      # set PHONE_HOST and AGENT_ID
+./install.sh
+```
+
+`PHONE_HOST` is your iPhone's machine name in Tailscale. The script builds the agent, starts it at login, creates a random access token, and only accepts connections from that phone.
+
+If Tailscale's **Shields Up** is on, or the macOS firewall blocks the agent, the phone can't connect. Turn Shields Up off and allow "Mac Remote Agent", or use the optional firewall script below.
+
+### 2. The iPhone app
+
+```sh
+cd ../ios
+cp local.env.example local.env
+open -e local.env      # set TEAM_ID and BUNDLE_ID
+./configure.sh
+xcodegen generate
+open MacRemote.xcodeproj
+```
+
+Your team ID is on the [Apple Developer membership page](https://developer.apple.com/account). With a free account, find it in Keychain Access: open your "Apple Development" certificate and look for **Organizational Unit**.
+
+In Xcode, choose the **MacRemote** scheme and your iPhone, then press Run. The first time, the iPhone may ask you to turn on Developer Mode and to trust your certificate (Settings → General → VPN & Device Management).
+
+Keep Tailscale connected on the phone. Turning on its VPN On Demand setting helps widgets reach the Mac.
+
+### 3. Mac permissions
+
+If something is missing, the app shows **Mac permissions needed**. Tap **Ask on the Mac**, then allow the prompts there. You can also change them in System Settings → Privacy & Security under "Mac Remote Agent".
+
+| Permission | Used for |
+| --- | --- |
+| Accessibility | media keys, mouse and keyboard control |
+| Screen Recording | screenshots, live screen |
+| Camera | webcam, photos with brightness alerts |
+| Location | showing the Wi-Fi network name (macOS requires it) |
+| Automation | restart and shut down |
+
+### 4. Phone alerts (optional, paid developer account)
+
+1. On [developer.apple.com](https://developer.apple.com/account/resources/authkeys/list), create a key with **Apple Push Notifications service** turned on and download the `.p8` file.
+2. In `mac-agent`, give it to the agent, using the same bundle ID as the app:
+   ```sh
+   ./setup-push.sh ~/Downloads/AuthKey_ABC123DEFG.p8 ABC123DEFG YOURTEAMID com.example.macremote
+   ```
+3. Remove `PUSH=0` from `ios/local.env`, run `./configure.sh` and `xcodegen generate` again, and reinstall the app.
+4. Open the app, allow notifications, and tap **Send a test alert**.
+
+If Xcode can't sign with push automatically, create an App ID with Push Notifications and a development profile for it, then set `APP_PROFILE` in `ios/local.env`.
+
+### 5. Lock down Tailscale access (optional)
+
+```sh
+sudo mac-agent/firewall.sh
+```
+
+This blocks **all** incoming Tailscale connections to the Mac except the phone's, including SSH and file or screen sharing. Set `SSH_ALLOW_FROM` in `mac-agent/local.env` first if you need SSH over Tailscale. It also turns Shields Up off. Undo it with `sudo mac-agent/firewall.sh --remove`, which turns Shields Up **on**.
+
+## More than one Mac
+
+Install the agent on each Mac. On the Mac you build from, set `REMOTE_SSH_ALIASES` and `REMOTE_DISPLAY_NAMES` in `ios/local.env`, then rerun `./configure.sh` and reinstall the app. It reads each Mac's token over SSH, so SSH keys must already work.
+
+## Updating and removing
+
+- **Update:** `git pull`, run `mac-agent/install.sh`, then in `ios` run `./configure.sh` and `xcodegen generate`, and run the app again from Xcode.
+- **Remove:** if you used the firewall script, run `sudo mac-agent/firewall.sh --remove` first. Then run `mac-agent/uninstall.sh`. Add `--purge` to also delete the token, alert photos and push key.
+
+## Security
+
+Whoever holds the token and can connect from an allowed address can see and control your Mac.
+
+- Traffic is plain HTTP inside Tailscale's encrypted tunnel. The agent listens only on the Mac itself and its Tailscale address, never on Wi-Fi.
+- Every request except a data-free health check needs the token.
+- The token is built into the app. Don't share your built app, `ios/Shared/RemoteConfig.swift` or either `local.env`. Git ignores those files.
+- To replace the token, delete `~/Library/Application Support/MacRemote/token`, run `install.sh` and `configure.sh`, and reinstall the app.
+
+## Troubleshooting
+
+- **The app can't connect:** check that Tailscale is connected on both devices and the Mac is awake. `curl http://127.0.0.1:47821/health` on the Mac should print `ok`.
+- **The phone got a new Tailscale address or name:** update `PHONE_HOST` and rerun `install.sh` (and `firewall.sh`, if you use it).
+- **Permissions reset after an update:** this can happen when the agent is signed ad hoc. Set `SIGN_ID` to a real certificate.
+- **Log:** `~/Library/Logs/MacRemote.log`
+
+A sleeping Mac can't be woken from the app. Brightness control works on built-in displays only. Brightness, Now Playing and locking rely on private macOS interfaces, so a macOS update may break them.
+
+The API is documented at the top of [`macremoted.swift`](mac-agent/macremoted.swift).

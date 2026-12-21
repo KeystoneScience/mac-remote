@@ -1,0 +1,21 @@
+# Private settings and generated files that contain them
+local.env
+.env*
+Local.xcconfig
+RemoteConfig.swift
+apns.json
+config.json
+token
+*.p8
+*.p12
+*.cer
+*.mobileprovision
+
+# Build output
+*.xcodeproj
+build/
+build-*/
+DerivedData/
+*.dylib
+.DS_Store
+*.bak
