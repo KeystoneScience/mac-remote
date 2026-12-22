@@ -14,7 +14,7 @@
 //   POST /mute                   toggle mute
 //   POST /brightness/up|down     ±1/16 built-in display brightness
 //   POST /brightness/set?level=N set built-in display brightness 0-100
-//   POST /brightness/watch {"on","attachPhoto","lockOnChange","level"}  ("level" sets brightness first; 0 also blacks out external monitors)  alert the phone if someone at the Mac changes brightness
+//   POST /brightness/watch {"on","attachPhoto","lockOnChange","level","restore"}  ("level" sets brightness first; 0 also blacks out external monitors; "restore" with on=false brings the screen back)  alert the phone if someone at the Mac changes brightness
 //   POST /alerts/battery?on=1|0  low-battery / finished-charging alerts to the phone
 //   POST /alerts/test            send a test alert to the phone
 //   GET  /nowplaying             {"title","artist","album","app","playing","duration","elapsed","artwork"(base64)}
@@ -1558,6 +1558,8 @@ struct AgentSettings: Codable {
     var monitorsDark = false
     /// Brightness (0-1) to give back to monitors that were dimmed, by display UUID.
     var monitorLevels: [String: Float] = [:]
+    /// The Mac's own brightness (0-100) before going dark, to give back on Stop.
+    var levelBeforeDark: Int?
 
     init() {}
 
@@ -1568,6 +1570,7 @@ struct AgentSettings: Codable {
         pushTokens = (try? container.decodeIfPresent([String].self, forKey: .pushTokens)) ?? []
         monitorsDark = (try? container.decodeIfPresent(Bool.self, forKey: .monitorsDark)) ?? false
         monitorLevels = (try? container.decodeIfPresent([String: Float].self, forKey: .monitorLevels)) ?? [:]
+        levelBeforeDark = try? container.decodeIfPresent(Int.self, forKey: .levelBeforeDark)
     }
 }
 
@@ -2253,9 +2256,12 @@ final class Server {
                 if on {
                     // Optional one-tap "dim and watch": set the level first, then watch from it.
                     if let target = (json["level"] as? NSNumber)?.doubleValue, target.isFinite {
-                        guard builtInBrightness(requireAwake: false) != nil, setBrightness(target) else {
+                        let before = builtInBrightness(requireAwake: false)
+                        guard before != nil, setBrightness(target) else {
                             return fail(409, "Couldn't set the built-in screen's brightness (is the lid closed?).")
                         }
+                        // Already dark: keep what was saved the first time.
+                        if target < 2, let before, before >= 2 { settings.levelBeforeDark = before }
                     }
                     // The panel may be asleep while armed; its saved level is still the baseline.
                     guard var level = builtInBrightness(requireAwake: false) else {
@@ -2273,6 +2279,13 @@ final class Server {
                 } else {
                     settings.brightnessWatch.armed = false
                     log("brightness watch off")
+                    // Disarmed first, so bringing the screen back never alerts.
+                    if settings.monitorsDark || json["restore"] as? Bool == true,
+                       let current = builtInBrightness(requireAwake: false), current < 2 {
+                        let level = settings.levelBeforeDark ?? 50
+                        if setBrightness(Double(level)) { log("brightness back to \(level)%") }
+                    }
+                    settings.levelBeforeDark = nil
                     monitorBlackout.end()
                 }
             }

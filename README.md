@@ -183,7 +183,7 @@ Whoever holds the token and can connect from an allowed address can see and cont
 - **Permissions reset after an update:** this can happen when the agent is signed ad hoc. Set `SIGN_ID` to a real certificate.
 - **Log:** `~/Library/Logs/MacRemote.log`
 
-A sleeping Mac can't be woken from the app. Brightness control works on built-in displays only; **Go dark & watch** also blacks out external monitors, and needs the lid open. The Mac stays awake and unlocked while it's dark, so running apps and automation carry on. Brightness, Now Playing and locking rely on private macOS interfaces, so a macOS update may break them.
+A sleeping Mac can't be woken from the app. Brightness control works on built-in displays only; **Go dark & watch** also blacks out external monitors, and needs the lid open. The button becomes **Stop**, which ends the watch and brings the screens back to how they were. The Mac stays awake and unlocked while it's dark, so running apps and automation carry on. Brightness, Now Playing and locking rely on private macOS interfaces, so a macOS update may break them.
 
 The API is documented at the top of [`macremoted.swift`](mac-agent/macremoted.swift).
 

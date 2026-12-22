@@ -326,11 +326,11 @@ struct ContentView: View {
                       systemImage: "sun.max")
                     .foregroundStyle(.secondary)
             }
-            if let brightness = status?.brightness {
-                let guarding = status?.brightnessWatch?.armed == true && brightness == 0
-                Button { dimAndWatch() } label: {
-                    Label(guarding ? "Dark and watching" : "Go dark & watch",
-                          systemImage: guarding ? "checkmark.shield.fill" : "moon.fill")
+            if status?.brightness != nil || isDarkAndWatching {
+                let guarding = isDarkAndWatching
+                Button { if guarding { stopDark() } else { dimAndWatch() } } label: {
+                    Label(guarding ? "Stop" : "Go dark & watch",
+                          systemImage: guarding ? "stop.fill" : "moon.fill")
                         .symbolRenderingMode(.monochrome)
                         .foregroundStyle(.white)
                         .font(.headline)
@@ -338,10 +338,16 @@ struct ContentView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .listRowSeparator(.hidden)
-                .tint(guarding ? .green : .indigo)
-                .disabled(busy || guarding)
+                .tint(guarding ? .red : .indigo)
+                .disabled(busy)
                 .listRowInsets(EdgeInsets(top: 10, leading: 10, bottom: 10, trailing: 10))
-                .accessibilityHint("Sets the Mac's brightness to 0 and alerts you if someone changes it")
+                .accessibilityHint(guarding ? "Stops watching and turns the Mac's screens back on"
+                                            : "Sets the Mac's brightness to 0 and alerts you if someone changes it")
+                if guarding {
+                    Label("Dark and watching", systemImage: "checkmark.shield.fill")
+                        .font(.subheadline)
+                        .foregroundStyle(.green)
+                }
 
                 Toggle(isOn: Binding(
                     get: { status?.brightnessWatch?.armed ?? false },
@@ -461,6 +467,21 @@ struct ContentView: View {
                      ? "Screen dark. Watching, and will lock on change."
                      : "Screen dark. You'll be alerted if it changes.")
             }
+        }
+    }
+
+    private var isDarkAndWatching: Bool {
+        guard let status, let watch = status.brightnessWatch else { return false }
+        return watch.armed && watch.baseline == 0 && (status.brightness ?? 0) < 2
+    }
+
+    /// Ends both halves of "Go dark & watch".
+    private func stopDark() {
+        Task {
+            busy = true
+            snapshot = await MacRemote.setBrightnessWatch(on: false, restore: true)
+            busy = false
+            show(snapshot.error ?? snapshot.actionError ?? "Stopped. The Mac's screens are back on.")
         }
     }
 

@@ -641,10 +641,12 @@ enum MacRemote {
     }
 
     /// Arms/disarms the brightness watcher and/or sets whether alerts include a webcam photo.
+    /// `restore` with `on: false` also brings the Mac's screens back from dark.
     @discardableResult
     static func setBrightnessWatch(on: Bool? = nil, attachPhoto: Bool? = nil, lockOnChange: Bool? = nil,
-                                   level: Int? = nil) async -> MacSnapshot {
+                                   level: Int? = nil, restore: Bool = false) async -> MacSnapshot {
         var body: [String: Any] = [:]
+        if restore { body["restore"] = true }
         if let level { body["level"] = level }
         if let on { body["on"] = on }
         if let attachPhoto { body["attachPhoto"] = attachPhoto }
