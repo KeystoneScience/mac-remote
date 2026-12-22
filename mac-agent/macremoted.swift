@@ -38,7 +38,7 @@
 //   POST /shortcuts/run {"name"} run a macOS Shortcut
 //   GET  /screenshot             JPEG of the main display (needs Screen Recording)
 //   GET  /camera/stream          JPEG stream (--frame / Content-Length parts) of the built-in camera
-//   GET  /remote/session?maxWidth= live control: upgrades to one two-way stream (H.265 video out, input in; see RemoteSession)
+//   GET  /remote/session?maxWidth=&sound= live control: upgrades to one two-way stream (H.265 video and sound out, input in; see RemoteSession)
 //   GET  /remote/stream           JPEG stream of the main display (needs Screen Recording)
 //   POST /remote/input            mouse, scroll, keyboard, or text input (needs Accessibility)
 //   POST /permissions/request    trigger the macOS permission prompts on the Mac
@@ -46,6 +46,7 @@
 
 import AppKit
 import AVFoundation
+import CoreAudio
 import CoreImage
 import CoreLocation
 import CoreWLAN
@@ -589,8 +590,11 @@ let screenStream = ScreenStream()
 ///                2 video   [flags: UInt8, 1 = keyframe][sequence: UInt32 BE][length-prefixed NAL units]
 ///                3 notice  JSON {"type":"inputError"|"error"|"replaced","message"}
 ///                4 pointer [x: UInt16 BE][y: UInt16 BE], normalized to 0...65535
+///                5 sound   one Opus packet: 48 kHz stereo, 20 ms. Nothing is sent while the Mac is silent.
 ///   phone → Mac 10 input   JSON, same as POST /remote/input
 ///               11 keyframe request (empty)   12 ping (empty, answered with 12)   13 ack [sequence: UInt32 BE]
+///               14 where sound plays: "phone", "both" or "mac" (UTF-8)
+/// Phones that can play sound add `sound=` with one of those to the request.
 final class RemoteSession: NSObject, SCStreamOutput, SCStreamDelegate {
     private static let maxBitrate = 30_000_000.0
     private static let minBitrate = 1_200_000.0
@@ -598,6 +602,8 @@ final class RemoteSession: NSObject, SCStreamOutput, SCStreamDelegate {
     private let connection: NWConnection
     private let maxWidth: Double
     private let onEnd: () -> Void
+    /// Nil when the phone's app is from before sound.
+    private let initialSound: SoundMode?
     private let queue = DispatchQueue(label: "macremote.session", qos: .userInteractive)
 
     // Everything below is touched on `queue` only, except `inbox` and `ended` (main).
@@ -620,12 +626,17 @@ final class RemoteSession: NSObject, SCStreamOutput, SCStreamDelegate {
     private var lastPointer: (UInt16, UInt16)?
     private var timer: DispatchSourceTimer?
     private var stopped = false
+    private var soundMode = SoundMode.mac
+    private var soundEncoder: SoundEncoder?
+    private var silentBuffers = 0
+    private var soundGain: Float = 1
     private var inbox = Data()
     private var ended = false
 
-    init(connection: NWConnection, maxWidth: Double, onEnd: @escaping () -> Void) {
+    init(connection: NWConnection, maxWidth: Double, sound: SoundMode?, onEnd: @escaping () -> Void) {
         self.connection = connection
         self.maxWidth = maxWidth
+        initialSound = sound
         self.onEnd = onEnd
     }
 
@@ -638,6 +649,7 @@ final class RemoteSession: NSObject, SCStreamOutput, SCStreamDelegate {
         timer.setEventHandler { [weak self] in self?.tick() }
         timer.resume()
         queue.async { self.timer = timer }
+        if let initialSound { setSound(initialSound) }
         Task {
             do { try await startCapture() } catch {
                 finish(notice: "error", message: error.localizedDescription)
@@ -650,6 +662,7 @@ final class RemoteSession: NSObject, SCStreamOutput, SCStreamDelegate {
         guard !ended else { return }
         ended = true
         releaseHeldMouseButtons()
+        outputSilencer.release(self)
         connection.cancel()
         queue.async {
             self.stopped = true
@@ -731,8 +744,46 @@ final class RemoteSession: NSObject, SCStreamOutput, SCStreamDelegate {
         case 13 where payload.count == 4:
             let sequence = payload.reduce(UInt32(0)) { $0 << 8 | UInt32($1) }
             queue.async { self.acknowledge(sequence) }
+        case 14:
+            if initialSound != nil, let mode = SoundMode(rawValue: String(decoding: payload, as: UTF8.self)) { setSound(mode) }
         default:
             break
+        }
+    }
+
+    // MARK: Sound
+
+    /// Main thread.
+    private func setSound(_ mode: SoundMode) {
+        queue.async {
+            self.soundMode = mode
+            self.soundGain = outputSilencer.captureGain()
+        }
+        if mode == .phone {
+            if !outputSilencer.hold(self) {
+                send(3, json: ["type": "soundError", "message": "This Mac's sound output can't be muted, so it plays there too."])
+            }
+        } else {
+            outputSilencer.release(self, now: true)
+        }
+    }
+
+    private func sendSound(_ sample: CMSampleBuffer) {
+        guard soundMode != .mac else { return }
+        try? sample.withAudioBufferList { list, _ in
+            guard let format = sample.formatDescription.map(AVAudioFormat.init(cmAudioFormatDescription:)),
+                  let buffer = AVAudioPCMBuffer(pcmFormat: format, bufferListNoCopy: list.unsafePointer) else { return }
+            // After half a second of silence, stop sending until there is sound again.
+            let isSilent = list.allSatisfy { part in
+                guard let data = part.mData else { return true }
+                return UnsafeBufferPointer(start: data.assumingMemoryBound(to: Float.self), count: Int(part.mDataByteSize) / 4)
+                    .allSatisfy { abs($0) < 0.00002 }
+            }
+            silentBuffers = isSilent ? silentBuffers + 1 : 0
+            guard silentBuffers < 25 else { return }
+            if soundEncoder?.input != format { soundEncoder = SoundEncoder(input: format) }
+            guard let boosted = soundGain == 1 ? buffer : buffer.amplified(by: soundGain) else { return }
+            soundEncoder?.encode(boosted).forEach { send(5, $0) }
         }
     }
 
@@ -766,8 +817,14 @@ final class RemoteSession: NSObject, SCStreamOutput, SCStreamDelegate {
         configuration.minimumFrameInterval = CMTime(value: 1, timescale: 60)
         configuration.queueDepth = 5
         configuration.showsCursor = true
+        if initialSound != nil {
+            configuration.capturesAudio = true
+            configuration.sampleRate = 48000
+            configuration.channelCount = 2
+        }
         let newStream = SCStream(filter: filter, configuration: configuration, delegate: self)
         try newStream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
+        if initialSound != nil { try newStream.addStreamOutput(self, type: .audio, sampleHandlerQueue: queue) }
         let ready: Bool = queue.sync {
             guard !stopped else { return false }
             displayID = display.displayID
@@ -781,6 +838,7 @@ final class RemoteSession: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
+        if type == .audio, !stopped { return sendSound(sampleBuffer) }
         guard type == .screen, !stopped, let pixels = sampleBuffer.imageBuffer,
               let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false)
                 as? [[SCStreamFrameInfo: Any]],
@@ -900,7 +958,7 @@ final class RemoteSession: NSObject, SCStreamOutput, SCStreamDelegate {
             sets.append(Data(bytes: pointer, count: size).base64EncodedString())
         }
         let dimensions = CMVideoFormatDescriptionGetDimensions(format)
-        send(1, json: ["codec": codec, "width": dimensions.width, "height": dimensions.height, "params": sets])
+        send(1, json: ["codec": codec, "width": dimensions.width, "height": dimensions.height, "params": sets, "sound": initialSound != nil])
     }
 
     // MARK: Pacing
@@ -932,8 +990,186 @@ final class RemoteSession: NSObject, SCStreamOutput, SCStreamDelegate {
             return DispatchQueue.main.async { self.end() }
         }
         if !isCongested { setBitrate(bitrate * 1.25, after: 2) }
+        if soundMode != .mac { soundGain = outputSilencer.captureGain() }
     }
 }
+
+// MARK: - Live control sound
+
+enum SoundMode: String { case phone, both, mac }
+
+/// Opus, one packet per 20 ms.
+final class SoundEncoder {
+    let input: AVAudioFormat
+    private let output: AVAudioFormat
+    private let converter: AVAudioConverter
+
+    init?(input: AVAudioFormat) {
+        var description = AudioStreamBasicDescription(
+            mSampleRate: 48000, mFormatID: kAudioFormatOpus, mFormatFlags: 0, mBytesPerPacket: 0, mFramesPerPacket: 960,
+            mBytesPerFrame: 0, mChannelsPerFrame: 2, mBitsPerChannel: 0, mReserved: 0)
+        guard let output = AVAudioFormat(streamDescription: &description),
+              let converter = AVAudioConverter(from: input, to: output) else { return nil }
+        converter.bitRate = 128_000
+        self.input = input
+        self.output = output
+        self.converter = converter
+    }
+
+    func encode(_ buffer: AVAudioPCMBuffer) -> [Data] {
+        var pending: AVAudioPCMBuffer? = buffer
+        var packets: [Data] = []
+        while true {
+            let packet = AVAudioCompressedBuffer(format: output, packetCapacity: 1, maximumPacketSize: max(converter.maximumOutputPacketSize, 1500))
+            let status = converter.convert(to: packet, error: nil) { _, status in
+                defer { pending = nil }
+                status.pointee = pending == nil ? .noDataNow : .haveData
+                return pending
+            }
+            guard status == .haveData, packet.packetCount > 0 else { return packets }
+            packets.append(Data(bytes: packet.data, count: Int(packet.byteLength)))
+        }
+    }
+}
+
+extension AVAudioPCMBuffer {
+    /// A louder copy, limited to full scale.
+    func amplified(by gain: Float) -> AVAudioPCMBuffer? {
+        guard let copy = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frameLength),
+              let from = floatChannelData, let to = copy.floatChannelData else { return nil }
+        copy.frameLength = frameLength
+        for channel in 0..<(format.isInterleaved ? 1 : Int(format.channelCount)) {
+            for index in 0..<Int(frameLength) * stride { to[channel][index] = min(max(from[channel][index] * gain, -1), 1) }
+        }
+        return copy
+    }
+}
+
+/// Mutes the Mac's sound output while it plays on the phone only, and always gives it back: what was
+/// muted is saved, so a restart of the agent can undo it too. Main thread only.
+final class OutputSilencer {
+    private weak var holder: RemoteSession?
+    private var restoreAt = Date.distantPast
+    private var timer: Timer?
+
+    /// Call at launch.
+    func resume() { if !settings.silencedOutputs.isEmpty { startTimer() } }
+
+    /// Returns false if the current output has no mute.
+    func hold(_ session: RemoteSession) -> Bool {
+        holder = session
+        startTimer()
+        return silence()
+    }
+
+    /// Waits a few seconds unless `now`: the phone may just be reconnecting, and the Mac shouldn't blare in between.
+    func release(_ session: RemoteSession, now: Bool = false) {
+        guard holder === session else { return }
+        holder = nil
+        restoreAt = Date().addingTimeInterval(now ? 0 : 6)
+        tick()
+    }
+
+    /// The Mac's own mute setting, not counting ours.
+    var isSilencingOutput: Bool { defaultOutput().flatMap(uid).map(settings.silencedOutputs.contains) ?? false }
+
+    /// Someone asked for mute while we were muting: it stays muted afterwards.
+    func keepMuted() {
+        settings.silencedOutputs = []
+        saveSettings()
+    }
+
+    private func startTimer() {
+        guard timer == nil else { return }
+        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.tick() }
+    }
+
+    private func tick() {
+        // Follow the sound to another output, such as headphones that were just connected.
+        if holder != nil { silence() } else if Date() >= restoreAt { restore() }
+    }
+
+    @discardableResult
+    private func silence() -> Bool {
+        guard let device = defaultOutput(), let id = uid(device), let muted = isMuted(device) else { return false }
+        if muted { return true }
+        guard setMuted(device, true) else { return false }
+        if !settings.silencedOutputs.contains(id) {
+            settings.silencedOutputs.append(id)
+            saveSettings()
+            log("sound plays on the phone only")
+        }
+        return true
+    }
+
+    /// Outputs that are unplugged keep their entry until they're back.
+    private func restore() {
+        let before = settings.silencedOutputs
+        settings.silencedOutputs.removeAll { id in device(id).map { setMuted($0, false) } ?? false }
+        if settings.silencedOutputs != before {
+            saveSettings()
+            log("sound plays on the Mac again")
+        }
+        if settings.silencedOutputs.isEmpty {
+            timer?.invalidate()
+            timer = nil
+        }
+    }
+
+    /// Capturing from a 16-channel output (such as BlackHole 16ch) mixes it down to stereo about 7 times
+    /// quieter than the original stereo sound; measured on macOS 26. Safe on any thread.
+    func captureGain() -> Float {
+        guard let device = defaultOutput() else { return 1 }
+        var key = address(kAudioDevicePropertyStreamConfiguration, output: true), size = UInt32(0)
+        guard AudioObjectGetPropertyDataSize(device, &key, 0, nil, &size) == noErr, size > 0 else { return 1 }
+        let raw = UnsafeMutableRawPointer.allocate(byteCount: Int(size), alignment: 16)
+        defer { raw.deallocate() }
+        guard AudioObjectGetPropertyData(device, &key, 0, nil, &size, raw) == noErr else { return 1 }
+        let buffers = UnsafeMutableAudioBufferListPointer(raw.assumingMemoryBound(to: AudioBufferList.self))
+        return buffers.reduce(0) { $0 + $1.mNumberChannels } == 16 ? 7 : 1
+    }
+
+    // MARK: Core Audio
+
+    private func address(_ selector: AudioObjectPropertySelector, output: Bool = false) -> AudioObjectPropertyAddress {
+        AudioObjectPropertyAddress(mSelector: selector, mScope: output ? kAudioObjectPropertyScopeOutput : kAudioObjectPropertyScopeGlobal,
+                                   mElement: kAudioObjectPropertyElementMain)
+    }
+
+    private func defaultOutput() -> AudioDeviceID? {
+        var key = address(kAudioHardwarePropertyDefaultOutputDevice), device = AudioDeviceID(0), size = UInt32(4)
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &key, 0, nil, &size, &device) == noErr,
+              device != 0 else { return nil }
+        return device
+    }
+
+    private func uid(_ device: AudioDeviceID) -> String? {
+        var key = address(kAudioDevicePropertyDeviceUID), value: Unmanaged<CFString>?, size = UInt32(MemoryLayout<CFString>.size)
+        guard AudioObjectGetPropertyData(device, &key, 0, nil, &size, &value) == noErr else { return nil }
+        return value?.takeRetainedValue() as String?
+    }
+
+    private func device(_ uid: String) -> AudioDeviceID? {
+        var key = address(kAudioHardwarePropertyTranslateUIDToDevice), device = AudioDeviceID(0), size = UInt32(4)
+        var id = uid as CFString
+        let result = withUnsafeMutablePointer(to: &id) {
+            AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &key, UInt32(MemoryLayout<CFString>.size), $0, &size, &device)
+        }
+        return result == noErr && device != 0 ? device : nil
+    }
+
+    private func isMuted(_ device: AudioDeviceID) -> Bool? {
+        var key = address(kAudioDevicePropertyMute, output: true), value = UInt32(0), size = UInt32(4)
+        return AudioObjectGetPropertyData(device, &key, 0, nil, &size, &value) == noErr ? value != 0 : nil
+    }
+
+    private func setMuted(_ device: AudioDeviceID, _ muted: Bool) -> Bool {
+        var key = address(kAudioDevicePropertyMute, output: true), value: UInt32 = muted ? 1 : 0
+        return AudioObjectSetPropertyData(device, &key, 0, nil, 4, &value) == noErr
+    }
+}
+
+let outputSilencer = OutputSilencer()
 
 // MARK: - Remote input
 
@@ -1560,6 +1796,8 @@ struct AgentSettings: Codable {
     var monitorLevels: [String: Float] = [:]
     /// The Mac's own brightness (0-100) before going dark, to give back on Stop.
     var levelBeforeDark: Int?
+    /// Sound outputs muted while live control plays on the phone, by device UID.
+    var silencedOutputs: [String] = []
 
     init() {}
 
@@ -1571,6 +1809,7 @@ struct AgentSettings: Codable {
         monitorsDark = (try? container.decodeIfPresent(Bool.self, forKey: .monitorsDark)) ?? false
         monitorLevels = (try? container.decodeIfPresent([String: Float].self, forKey: .monitorLevels)) ?? [:]
         levelBeforeDark = try? container.decodeIfPresent(Int.self, forKey: .levelBeforeDark)
+        silencedOutputs = (try? container.decodeIfPresent([String].self, forKey: .silencedOutputs)) ?? []
     }
 }
 
@@ -1902,7 +2141,7 @@ func status() -> [String: Any] {
     let volume = volumeState()
     var payload: [String: Any] = [
         "name": Host.current().localizedName ?? "Mac",
-        "muted": volume.muted,
+        "muted": volume.muted && !outputSilencer.isSilencingOutput,
         "locked": isScreenLocked(),
         "timestamp": ISO8601DateFormatter().string(from: Date()),
         "uptimeSeconds": Int(ProcessInfo.processInfo.systemUptime),
@@ -2225,7 +2464,7 @@ final class Server {
             setVolume(level)
             sendStatus()
         case ("POST", "/mute"):
-            toggleMute()
+            if outputSilencer.isSilencingOutput { outputSilencer.keepMuted() } else { toggleMute() }
             sendStatus()
 
         case ("POST", "/brightness/up"), ("POST", "/brightness/down"), ("POST", "/brightness/set"):
@@ -2433,7 +2672,8 @@ final class Server {
             remoteSession?.finish(notice: "replaced", message: "Live control was opened somewhere else.")
             let maxWidth = min(max(request.query["maxWidth"].flatMap(Double.init) ?? 2560, 640), 3840)
             var session: RemoteSession!
-            session = RemoteSession(connection: connection, maxWidth: maxWidth) { [weak self, weak connection] in
+            session = RemoteSession(connection: connection, maxWidth: maxWidth,
+                                    sound: request.query["sound"].flatMap(SoundMode.init)) { [weak self, weak connection] in
                 if let connection { self?.cleanups[ObjectIdentifier(connection)] = nil }
                 if self?.remoteSession === session { self?.remoteSession = nil }
                 session = nil
@@ -2548,6 +2788,7 @@ func startServices(_ server: Server) {
     server.start()
     brightnessWatcher.start()
     monitorBlackout.resume()
+    outputSilencer.resume()
     batteryMonitor.start()
     log("phone alerts: \(push.isConfigured ? "APNs, \(settings.pushTokens.count) device(s)" : "off (no apns.json/apns.p8)")")
 }

@@ -36,6 +36,15 @@ final class RemoteDesktopModel: ObservableObject {
     /// The Mac runs an agent without live sessions: JPEG video, touch input only.
     @Published private(set) var isLegacy = false
 
+    /// False with an agent from before sound.
+    @Published private(set) var hasSound = false
+    @Published var soundMode = UserDefaults.standard.string(forKey: "live.sound").flatMap(SoundMode.init) ?? .phone {
+        didSet {
+            UserDefaults.standard.set(soundMode.rawValue, forKey: "live.sound")
+            link?.setSound(soundMode)
+        }
+    }
+
     let videoLayer = AVSampleBufferDisplayLayer()
     var onPointer: ((CGPoint) -> Void)?
     var onStill: ((CGImage) -> Void)?
@@ -82,7 +91,7 @@ final class RemoteDesktopModel: ObservableObject {
         let current = generation
         if !keepingError { phase = .connecting }
         isLegacy = false
-        let request = MacRemote.makeRequest("remote/session?maxWidth=2560")
+        let request = MacRemote.makeRequest("remote/session?maxWidth=2560&sound=\(soundMode.rawValue)")
         link = RemoteLink(request: request, renderer: videoLayer.sampleBufferRenderer) { [weak self] event in
             Task { @MainActor in
                 guard let self, self.generation == current else { return }
@@ -96,13 +105,14 @@ final class RemoteDesktopModel: ObservableObject {
         switch event {
         case .connected:
             break
-        case .format(let size):
+        case .format(let size, let hasSound):
+            if self.hasSound != hasSound { self.hasSound = hasSound }
             if videoSize != size { videoSize = size }
         case .firstFrame:
             phase = .live
         case .pointer(let point):
             onPointer?(point)
-        case .notice("inputError", let message):
+        case .notice("inputError", let message), .notice("soundError", let message):
             showInputError(message)
         case .notice("replaced", let message):
             disconnect()
@@ -146,6 +156,7 @@ final class RemoteDesktopModel: ObservableObject {
     private func startLegacy() {
         link = nil
         isLegacy = true
+        hasSound = false
         let current = generation
         legacyTask = Task { [weak self] in
             do {

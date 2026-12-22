@@ -7,7 +7,7 @@ import Network
 final class RemoteLink: @unchecked Sendable {
     enum Event {
         case connected
-        case format(CGSize)
+        case format(CGSize, hasSound: Bool)
         case firstFrame
         case pointer(CGPoint)
         case notice(type: String, message: String)
@@ -31,6 +31,8 @@ final class RemoteLink: @unchecked Sendable {
     private var shownFirstFrame = false
     private var lastHeard = Date()
     private var timer: DispatchSourceTimer?
+    private lazy var sound = RemoteSound(queue: queue)
+    private var playsSound = true
 
     init?(request: URLRequest, renderer: AVSampleBufferVideoRenderer, onEvent: @escaping (Event) -> Void) {
         guard let url = request.url, let host = url.host(), let port = NWEndpoint.Port(rawValue: UInt16(url.port ?? 80)) else { return nil }
@@ -76,6 +78,14 @@ final class RemoteLink: @unchecked Sendable {
         queue.async { self.write(10, payload) }
     }
 
+    func setSound(_ mode: SoundMode) {
+        queue.async {
+            self.playsSound = mode != .mac
+            if !self.playsSound { self.sound?.stop() }
+            self.write(14, Data(mode.rawValue.utf8))
+        }
+    }
+
     // MARK: Connection
 
     private func finish(_ event: Event?) {
@@ -84,6 +94,7 @@ final class RemoteLink: @unchecked Sendable {
         timer?.cancel()
         timer = nil
         connection.cancel()
+        sound?.stop()
         if let event { onEvent(event) }
     }
 
@@ -162,6 +173,8 @@ final class RemoteLink: @unchecked Sendable {
         case 4 where payload.count == 4:
             let both = payload.bigEndianUInt32(at: start)
             onEvent(.pointer(CGPoint(x: Double(both >> 16) / 65535, y: Double(both & 0xffff) / 65535)))
+        case 5:
+            sound?.play(payload, audible: playsSound)
         default:
             break
         }
@@ -196,7 +209,7 @@ final class RemoteLink: @unchecked Sendable {
         guard let description else { return }
         format = description
         let size = CMVideoFormatDescriptionGetDimensions(description)
-        onEvent(.format(CGSize(width: Int(size.width), height: Int(size.height))))
+        onEvent(.format(CGSize(width: Int(size.width), height: Int(size.height)), hasSound: json["sound"] as? Bool == true))
     }
 
     private func show(units: Data, isKeyframe: Bool) {

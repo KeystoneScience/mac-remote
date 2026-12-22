@@ -247,6 +247,14 @@ struct RemoteDesktopView: View {
                 Label("Touch the screen directly", systemImage: "hand.tap").tag(PointerMode.touch)
                 Label("View only", systemImage: "eye").tag(PointerMode.viewOnly)
             }
+            if model.hasSound {
+                Picker(selection: $model.soundMode) {
+                    ForEach(SoundMode.allCases) { Text($0.title).tag($0) }
+                } label: {
+                    Label("Sound", systemImage: "speaker.wave.2")
+                }
+                .pickerStyle(.menu)
+            }
             Section {
                 Button("Copy Mac clipboard to iPhone", systemImage: "arrow.down.doc", action: pullClipboard)
                 Button("Send iPhone clipboard to Mac", systemImage: "arrow.up.doc", action: pushClipboard)

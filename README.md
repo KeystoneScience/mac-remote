@@ -33,9 +33,10 @@ The Mac sends hardware-encoded H.265 video (H.264 as a fallback) at up to 60 fra
 - **Switch windows:** swipe three fingers left or right to change desktops, up for Mission Control, down for the current app's windows. **⋯** has the same, plus ⌘ Tab.
 - **Zoom:** pinch the picture, or tap the arrows to fill the display. The picture follows the pointer, and you can move it while pinching.
 - **Modifier keys:** tap ⌘ (or ⇧ ⌃ ⌥) for the next key or click, tap again to keep it on, or hold it while you press another key.
+- **Sound:** the Mac's sound plays on your iPhone and the Mac goes quiet until you close live control. **⋯ → Sound** switches to both, or the Mac only. It plays alongside your iPhone's own music, even in silent mode.
 - **iPhone keyboard:** use it for other languages and accents. **⋯** also has direct touch, view only, and clipboard copy in both directions.
 
-The Mac keyboard uses the US layout. Live control asks for Face ID or your passcode each time you open it, shows the main display only, and doesn't play the Mac's sound.
+The Mac keyboard uses the US layout. Live control asks for Face ID or your passcode each time you open it, and shows the main display only.
 
 ## What you need
 
