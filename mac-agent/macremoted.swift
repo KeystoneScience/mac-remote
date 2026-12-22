@@ -954,6 +954,33 @@ func releaseHeldMouseButtons() {
                 mouseCursorPosition: currentPointer(), mouseButton: button)?.post(tap: .cghidEventTap)
     }
     remoteHeldMouseButtons.removeAll()
+    if !remoteHeldModifiers.isEmpty { releaseModifiers(remoteHeldModifiers, source: CGEventSource(stateID: .hidSystemState)) }
+    remoteHeldModifiers = []
+}
+
+/// Modifiers held for the drag in progress.
+private var remoteHeldModifiers: CGEventFlags = []
+
+private let modifierKeys: [(flag: CGEventFlags, keyCode: CGKeyCode)] = [
+    (.maskControl, 59), (.maskAlternate, 58), (.maskShift, 56), (.maskCommand, 55),
+]
+
+/// macOS remembers the flags of the last keyboard event as "held". Without a real press and release around a
+/// shortcut, ⌃ from ⌃→ stays on and turns every later click into a Control-click, which is a right-click.
+func pressModifiers(_ flags: CGEventFlags, source: CGEventSource?) {
+    var held: CGEventFlags = []
+    for key in modifierKeys where flags.contains(key.flag) {
+        held.insert(key.flag)
+        _ = postKeyboardEvent(source: source, keyCode: key.keyCode, keyDown: true, flags: held)
+    }
+}
+
+func releaseModifiers(_ flags: CGEventFlags, source: CGEventSource?) {
+    var held = flags.intersection([.maskControl, .maskAlternate, .maskShift, .maskCommand])
+    for key in modifierKeys.reversed() where flags.contains(key.flag) {
+        held.remove(key.flag)
+        _ = postKeyboardEvent(source: source, keyCode: key.keyCode, keyDown: false, flags: held)
+    }
 }
 
 func inputFlags(_ value: Any?) -> CGEventFlags {
@@ -1061,6 +1088,7 @@ func postRemoteInput(_ json: [String: Any]) -> String? {
             let dragButton = remoteHeldMouseButtons.contains(.right) ? CGMouseButton.right : remoteHeldMouseButtons.contains(.left) ? .left : nil
             let mouseType: CGEventType = dragButton == .right ? .rightMouseDragged : dragButton == .left ? .leftMouseDragged : .mouseMoved
             guard let event = CGEvent(mouseEventSource: source, mouseType: mouseType, mouseCursorPosition: point, mouseButton: dragButton ?? .left) else { return "Couldn't create mouse event." }
+            event.flags = remoteHeldModifiers
             event.post(tap: .cghidEventTap)
         case "down", "up", "click":
             let button: CGMouseButton = (json["button"] as? String)?.lowercased() == "right" ? .right : .left
@@ -1075,16 +1103,26 @@ func postRemoteInput(_ json: [String: Any]) -> String? {
             }
             guard let event = CGEvent(mouseEventSource: source, mouseType: mouseType, mouseCursorPosition: point, mouseButton: button) else { return "Couldn't create mouse event." }
             event.setIntegerValueField(.mouseEventClickState, value: clickCount)
-            if !flags.isEmpty { event.flags = flags }
+            if type != "up" { pressModifiers(flags, source: source) }
+            // Always explicit: a new event otherwise starts with whatever modifiers macOS thinks are held.
+            event.flags = flags
             event.post(tap: .cghidEventTap)
-            if type == "down" { remoteHeldMouseButtons.insert(button) }
-            if type == "up" { remoteHeldMouseButtons.remove(button) }
+            if type == "down" {
+                remoteHeldMouseButtons.insert(button)
+                remoteHeldModifiers = flags
+            }
+            if type == "up" {
+                remoteHeldMouseButtons.remove(button)
+                releaseModifiers(flags.union(remoteHeldModifiers), source: source)
+                remoteHeldModifiers = []
+            }
             if type == "click" {
                 let upType: CGEventType = button == .right ? .rightMouseUp : .leftMouseUp
                 guard let up = CGEvent(mouseEventSource: source, mouseType: upType, mouseCursorPosition: point, mouseButton: button) else { return "Couldn't create mouse event." }
                 up.setIntegerValueField(.mouseEventClickState, value: clickCount)
-                if !flags.isEmpty { up.flags = flags }
+                up.flags = flags
                 up.post(tap: .cghidEventTap)
+                releaseModifiers(flags, source: source)
             }
         case "doubleClick":
             let button: CGMouseButton = (json["button"] as? String)?.lowercased() == "right" ? .right : .left
@@ -1093,9 +1131,11 @@ func postRemoteInput(_ json: [String: Any]) -> String? {
             for clickState in [1, 2] {
                 let down = CGEvent(mouseEventSource: source, mouseType: downType, mouseCursorPosition: point, mouseButton: button)
                 down?.setIntegerValueField(.mouseEventClickState, value: Int64(clickState))
+                down?.flags = flags
                 down?.post(tap: .cghidEventTap)
                 let up = CGEvent(mouseEventSource: source, mouseType: upType, mouseCursorPosition: point, mouseButton: button)
                 up?.setIntegerValueField(.mouseEventClickState, value: Int64(clickState))
+                up?.flags = flags
                 up?.post(tap: .cghidEventTap)
             }
         default:
@@ -1123,6 +1163,7 @@ func postRemoteInput(_ json: [String: Any]) -> String? {
         guard let event = CGEvent(mouseEventSource: source, mouseType: mouseType,
                                   mouseCursorPosition: point, mouseButton: dragButton ?? .left)
         else { return "Couldn't create mouse event." }
+        event.flags = remoteHeldModifiers
         event.post(tap: .cghidEventTap)
     case "scroll":
         let dx = Int64((json["dx"] as? NSNumber)?.intValue ?? 0)
@@ -1131,10 +1172,13 @@ func postRemoteInput(_ json: [String: Any]) -> String? {
         let clampedDY = Int32(max(Int64(Int32.min), min(Int64(Int32.max), dy)))
         let unit: CGScrollEventUnit = (json["unit"] as? String)?.lowercased() == "line" ? .line : .pixel
         guard let event = CGEvent(scrollWheelEvent2Source: source, units: unit, wheelCount: 2, wheel1: clampedDY, wheel2: clampedDX, wheel3: 0) else { return "Couldn't create scroll event." }
+        event.flags = inputFlags(json["modifiers"])
         event.post(tap: .cghidEventTap)
     case "keyDown", "keyUp", "keyPress":
         guard let code = (json["keyCode"] as? NSNumber)?.uint16Value else { return "keyCode required" }
         let flags = inputFlags(json["modifiers"])
+        if type != "keyUp" { pressModifiers(flags, source: source) }
+        defer { if type != "keyDown" { releaseModifiers(flags, source: source) } }
         if type == "keyPress" {
             guard postKeyboardEvent(source: source, keyCode: code, keyDown: true, flags: flags),
                   postKeyboardEvent(source: source, keyCode: code, keyDown: false, flags: flags)

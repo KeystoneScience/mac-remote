@@ -22,7 +22,7 @@ class RemoteTouchView: UIView {
     enum Style {
         /// Fingers move the pointer; hold still, then move to drag.
         case trackpad
-        /// Fingers touch the Mac directly; moving drags, holding still right-clicks.
+        /// Fingers touch the Mac directly; moving drags, two fingers right-click.
         case direct
         /// Fingers only move and zoom the picture.
         case viewOnly
@@ -36,6 +36,7 @@ class RemoteTouchView: UIView {
     private var touches: [UITouch] = []
     private var last = CGPoint.zero
     private var start = CGPoint.zero
+    private var startTime: TimeInterval = 0
     private var lastTime: TimeInterval = 0
     private var spread: CGFloat = 0
     private var startSpread: CGFloat = 0
@@ -76,13 +77,15 @@ class RemoteTouchView: UIView {
         last = centroid
         start = last
         lastTime = event?.timestamp ?? 0
+        startTime = lastTime
         spread = currentSpread
         startSpread = spread
         scrollVelocity = .zero
         switch touches.count {
         case 1:
             state = style == .viewOnly ? .panning : .undecided
-            guard style != .viewOnly else { return }
+            // Touching directly, a slow tap is still a click; only the trackpad has hold to drag.
+            guard style == .trackpad else { return }
             haptic.prepare()
             holdTimer = Timer.scheduledTimer(withTimeInterval: 0.35, repeats: false) { [weak self] _ in
                 MainActor.assumeIsolated { self?.held() }
@@ -95,13 +98,8 @@ class RemoteTouchView: UIView {
     private func held() {
         guard state == .undecided else { return }
         haptic.impactOccurred()
-        if style == .direct {
-            state = .spent
-            onGesture?(.secondaryTap(start))
-        } else {
-            state = .dragging
-            onGesture?(.dragBegan(start))
-        }
+        state = .dragging
+        onGesture?(.dragBegan(start))
     }
 
     override func touchesMoved(_ moved: Set<UITouch>, with event: UIEvent?) {
@@ -115,7 +113,8 @@ class RemoteTouchView: UIView {
 
         switch state {
         case .undecided:
-            guard travel > (style == .direct ? 8 : 3) else { return }
+            // A quick tap often slides a few points. Wait a moment before calling it a move, so it still clicks.
+            guard travel > (style == .direct || now - startTime < 0.12 ? 10 : 3) else { return }
             holdTimer?.invalidate()
             if style == .direct {
                 state = .dragging
