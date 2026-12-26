@@ -16,7 +16,8 @@ iPhone app / widget / Control Center ──Tailscale──▶ agent on your Mac 
 - **Send to Mac:** clipboard, links, spoken text, Mac Shortcuts
 - **Brightness alerts:** set the brightness to 0 (external monitors go black too) and get a notification if someone at the Mac turns it up, with an optional webcam photo and automatic lock. Photos stay on the Mac and you view them in the app.
 - **Battery alerts:** low battery and finished charging
-- **Widget and Control Center buttons:** status, lock, mute, volume, brightness, play/pause
+- **Widget:** battery and four buttons you choose in the app under **Widget → Choose widget buttons**, including **Go dark & watch**, which turns into Stop
+- **Control Center buttons:** lock, mute, volume, brightness, play/pause
 
 ## Live control
 
@@ -184,7 +185,7 @@ Whoever holds the token and can connect from an allowed address can see and cont
 - **Permissions reset after an update:** this can happen when the agent is signed ad hoc. Set `SIGN_ID` to a real certificate.
 - **Log:** `~/Library/Logs/MacRemote.log`
 
-A sleeping Mac can't be woken from the app. Brightness control works on built-in displays only; **Go dark & watch** also blacks out external monitors, and needs the lid open. The button becomes **Stop**, which ends the watch and brings the screens back to how they were. The Mac stays awake and unlocked while it's dark, so running apps and automation carry on. Brightness, Now Playing and locking rely on private macOS interfaces, so a macOS update may break them.
+A sleeping Mac can't be woken from the app. Brightness control works on built-in displays only; **Go dark & watch** also blacks out external monitors, and needs the lid open. The button becomes **Stop**, which ends the watch and brings the screens back to how they were. Unlocking the Mac in person does the same; unlocking it from the phone through live control doesn't. The Mac stays awake and unlocked while it's dark, so running apps and automation carry on. Brightness, Now Playing and locking rely on private macOS interfaces, so a macOS update may break them.
 
 The API is documented at the top of [`macremoted.swift`](mac-agent/macremoted.swift).
 

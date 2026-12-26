@@ -160,6 +160,15 @@ struct ContentView: View {
                     }
                 }
 
+                Section("Widget") {
+                    NavigationLink {
+                        WidgetButtonsView()
+                    } label: {
+                        Label("Choose widget buttons", systemImage: "square.grid.2x2.fill")
+                    }
+                }
+                .id("widget")
+
                 if let status, !status.missingPermissions.isEmpty {
                     permissionsSection(status.missingPermissions)
                 }
@@ -326,9 +335,9 @@ struct ContentView: View {
                       systemImage: "sun.max")
                     .foregroundStyle(.secondary)
             }
-            if status?.brightness != nil || isDarkAndWatching {
-                let guarding = isDarkAndWatching
-                Button { if guarding { stopDark() } else { dimAndWatch() } } label: {
+            if status?.brightness != nil || isWatching {
+                let guarding = isWatching
+                Button { if guarding { stopWatching() } else { dimAndWatch() } } label: {
                     Label(guarding ? "Stop" : "Go dark & watch",
                           systemImage: guarding ? "stop.fill" : "moon.fill")
                         .symbolRenderingMode(.monochrome)
@@ -341,10 +350,10 @@ struct ContentView: View {
                 .tint(guarding ? .red : .indigo)
                 .disabled(busy)
                 .listRowInsets(EdgeInsets(top: 10, leading: 10, bottom: 10, trailing: 10))
-                .accessibilityHint(guarding ? "Stops watching and turns the Mac's screens back on"
+                .accessibilityHint(guarding ? "Stops watching and brings the Mac's screens back if they're dark"
                                             : "Sets the Mac's brightness to 0 and alerts you if someone changes it")
                 if guarding {
-                    Label("Dark and watching", systemImage: "checkmark.shield.fill")
+                    Label((status?.brightness ?? 0) < 2 ? "Dark and watching" : "Watching", systemImage: "checkmark.shield.fill")
                         .font(.subheadline)
                         .foregroundStyle(.green)
                 }
@@ -406,7 +415,7 @@ struct ContentView: View {
             Text("Brightness")
         } footer: {
             if status?.brightnessWatch?.armed == true {
-                Text("You get a notification when someone at the Mac changes the brightness (keys, Control Center or Settings). With Lock on, the Mac locks the moment it changes; the webcam photo is still taken. Changes you make here don't count, and automatic adjustments are ignored unless someone is using the Mac. At most one alert a minute.")
+                Text("You get a notification when someone at the Mac changes the brightness (keys, Control Center or Settings). With Lock on, the Mac locks the moment it changes; the webcam photo is still taken. Changes you make here don't count, and automatic adjustments are ignored unless someone is using the Mac. At most one alert a minute. Stop, or unlocking the Mac in person, ends the watch.")
             }
         }
     }
@@ -470,18 +479,16 @@ struct ContentView: View {
         }
     }
 
-    private var isDarkAndWatching: Bool {
-        guard let status, let watch = status.brightnessWatch else { return false }
-        return watch.armed && watch.baseline == 0 && (status.brightness ?? 0) < 2
-    }
+    /// Also true once someone has turned the brightness up: the watch goes on until it's stopped.
+    private var isWatching: Bool { status?.brightnessWatch?.armed == true }
 
     /// Ends both halves of "Go dark & watch".
-    private func stopDark() {
+    private func stopWatching() {
         Task {
             busy = true
             snapshot = await MacRemote.setBrightnessWatch(on: false, restore: true)
             busy = false
-            show(snapshot.error ?? snapshot.actionError ?? "Stopped. The Mac's screens are back on.")
+            show(snapshot.error ?? snapshot.actionError ?? "Stopped watching.")
         }
     }
 

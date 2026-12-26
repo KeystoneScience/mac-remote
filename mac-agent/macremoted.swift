@@ -1297,7 +1297,11 @@ func postTextInput(_ text: String, source: CGEventSource?, flags: CGEventFlags) 
     return true
 }
 
+/// When the phone last clicked, moved or typed.
+var lastRemoteInputAt = Date.distantPast
+
 func postRemoteInput(_ json: [String: Any]) -> String? {
+    lastRemoteInputAt = Date()
     guard CGPreflightPostEventAccess() else { return "Input control needs Accessibility for \(agentName). On the Mac: System Settings → Privacy & Security → Accessibility." }
     guard let type = json["type"] as? String else { return "input type required" }
     let source = CGEventSource(stateID: .hidSystemState)
@@ -1959,8 +1963,10 @@ let monitorBlackout = MonitorBlackout()
 /// the Mac's keyboard, trackpad or mouse in the last 30 seconds: that filters out automatic
 /// brightness, idle dimming and changes made from the phone, but catches brightness keys and
 /// Control Center (both are local input).
+/// Unlocking the Mac in person ends the watch: whoever did it knows the password, so it's the owner.
 final class BrightnessWatcher {
     private var timer: Timer?
+    private var wasLocked = false
     private var lastAlertAt = Date.distantPast
     private var alertInFlight = false
 
@@ -1975,7 +1981,34 @@ final class BrightnessWatcher {
         saveSettings()
     }
 
+    /// Ends the watch. `restore` also brings the Mac's own screen back if it's dark.
+    func stop(restore: Bool) {
+        settings.brightnessWatch.armed = false
+        // Disarmed first, so bringing the screen back never alerts.
+        if settings.monitorsDark || restore,
+           let current = builtInBrightness(requireAwake: false), current < 2 {
+            let level = settings.levelBeforeDark ?? 50
+            if setBrightness(Double(level)) { log("brightness back to \(level)%") }
+        }
+        settings.levelBeforeDark = nil
+        monitorBlackout.end()
+        saveSettings()
+    }
+
+    /// Runs before looking at the brightness, so a change right after unlocking never alerts.
+    private func stopIfUnlocked() {
+        let locked = isScreenLocked()
+        defer { wasLocked = locked }
+        guard wasLocked, !locked, settings.brightnessWatch.armed else { return }
+        guard Date().timeIntervalSince(lastRemoteInputAt) > 30 else {
+            return log("brightness watch: unlocked from the phone, still watching")
+        }
+        log("brightness watch off: the Mac was unlocked")
+        stop(restore: settings.levelBeforeDark != nil)
+    }
+
     func check() {
+        stopIfUnlocked()
         let watch = settings.brightnessWatch
         guard watch.armed, !alertInFlight,
               Date().timeIntervalSince(lastAlertAt) >= 60,
@@ -2010,7 +2043,7 @@ final class BrightnessWatcher {
             var details = ["Someone at \(Host.current().localizedName ?? "the Mac") changed the screen brightness from \(from)% to \(final)% at \(time)."]
             if let frontApp { details.append("Front app: \(frontApp).") }
             if lockedByWatch {
-                details.append("Mac Remote locked the Mac.")
+                details.append("Mac Remote locked the Mac. Unlocking it ends the watch.")
             } else {
                 details.append(macWasLocked || isScreenLocked() ? "The Mac is locked." : "The Mac is unlocked.")
             }
@@ -2516,16 +2549,8 @@ final class Server {
                     log("brightness watch armed at \(level)%")
                     if level == 0, json["level"] != nil { monitorBlackout.start() }
                 } else {
-                    settings.brightnessWatch.armed = false
                     log("brightness watch off")
-                    // Disarmed first, so bringing the screen back never alerts.
-                    if settings.monitorsDark || json["restore"] as? Bool == true,
-                       let current = builtInBrightness(requireAwake: false), current < 2 {
-                        let level = settings.levelBeforeDark ?? 50
-                        if setBrightness(Double(level)) { log("brightness back to \(level)%") }
-                    }
-                    settings.levelBeforeDark = nil
-                    monitorBlackout.end()
+                    brightnessWatcher.stop(restore: json["restore"] as? Bool == true)
                 }
             }
             saveSettings()

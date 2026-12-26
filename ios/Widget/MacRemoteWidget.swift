@@ -27,6 +27,7 @@ private func controlKind(_ name: String) -> String {
 struct MacEntry: TimelineEntry {
     let date: Date
     let snapshot: MacSnapshot
+    var buttons = WidgetButtons.load()
 }
 
 struct MacProvider: TimelineProvider {
@@ -56,7 +57,7 @@ struct MacProvider: TimelineProvider {
 struct MacRemoteWidget: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: "MacRemoteWidget", provider: MacProvider()) { entry in
-            MacWidgetView(snapshot: entry.snapshot)
+            MacWidgetView(entry: entry)
                 .containerBackground(for: .widget) {
                     LinearGradient(
                         colors: [Color(red: 0.13, green: 0.15, blue: 0.22), Color(red: 0.05, green: 0.06, blue: 0.09)],
@@ -64,21 +65,21 @@ struct MacRemoteWidget: Widget {
                 }
         }
         .configurationDisplayName("Mac Remote")
-        .description("Your Mac's battery, with lock, mute and volume buttons.")
+        .description("Your Mac's battery, with four buttons you choose in the app.")
         .supportedFamilies([.systemSmall, .systemMedium, .accessoryRectangular, .accessoryCircular])
     }
 }
 
 struct MacWidgetView: View {
     @Environment(\.widgetFamily) private var family
-    let snapshot: MacSnapshot
+    let entry: MacEntry
 
     var body: some View {
         switch family {
-        case .systemSmall: SmallView(snapshot: snapshot).foregroundStyle(.white)
-        case .systemMedium: MediumView(snapshot: snapshot).foregroundStyle(.white)
-        case .accessoryCircular: CircularView(snapshot: snapshot)
-        default: RectangularView(snapshot: snapshot)
+        case .systemSmall: SmallView(entry: entry).foregroundStyle(.white)
+        case .systemMedium: MediumView(entry: entry).foregroundStyle(.white)
+        case .accessoryCircular: CircularView(snapshot: entry.snapshot)
+        default: RectangularView(snapshot: entry.snapshot)
         }
     }
 }
@@ -130,40 +131,36 @@ struct BatteryReadout: View {
     }
 }
 
-struct ControlButton<I: AppIntent>: View {
-    let intent: I
-    let symbol: String
-    var tint: Color = .white.opacity(0.14)
-
-    var body: some View {
-        Button(intent: intent) {
-            Image(systemName: symbol)
-                .font(.system(size: 16, weight: .semibold))
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(tint, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        }
-        .buttonStyle(.plain)
-    }
-}
-
-/// Lock, Mute, Volume −, Volume + in a 2×2 grid.
+/// The four buttons chosen in the app, in a 2×2 grid.
 struct ControlGrid: View {
-    let snapshot: MacSnapshot
+    let entry: MacEntry
     var spacing: CGFloat = 6
 
     var body: some View {
-        let muted = snapshot.status?.muted == true
         Grid(horizontalSpacing: spacing, verticalSpacing: spacing) {
-            GridRow {
-                ControlButton(intent: LockMacIntent(), symbol: "lock.fill", tint: .blue.opacity(0.55))
-                ControlButton(intent: MacMuteIntent(),
-                              symbol: muted ? "speaker.slash.fill" : "speaker.fill",
-                              tint: muted ? .orange.opacity(0.5) : .white.opacity(0.14))
-            }
-            GridRow {
-                ControlButton(intent: MacVolumeDownIntent(), symbol: "speaker.minus.fill")
-                ControlButton(intent: MacVolumeUpIntent(), symbol: "speaker.plus.fill")
-            }
+            GridRow { button(0); button(1) }
+            GridRow { button(2); button(3) }
+        }
+    }
+
+    private func button(_ slot: Int) -> some View {
+        let action = entry.buttons[slot]
+        let on = action.isOn(entry.snapshot.status)
+        return Button(intent: WidgetButtonIntent(action, on: on)) {
+            Image(systemName: action.symbol(on: on))
+                .font(.system(size: 16, weight: .semibold))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(tint(action, on: on), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(action.title(on: on))
+    }
+
+    private func tint(_ action: WidgetAction, on: Bool) -> Color {
+        switch action {
+        case .lock: .blue.opacity(0.55)
+        case .darkWatch: on ? .red.opacity(0.7) : .indigo.opacity(0.7)
+        default: on ? .orange.opacity(0.5) : .white.opacity(0.14)
         }
     }
 }
@@ -191,7 +188,8 @@ struct Header: View {
 // MARK: - Families
 
 struct SmallView: View {
-    let snapshot: MacSnapshot
+    let entry: MacEntry
+    private var snapshot: MacSnapshot { entry.snapshot }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
@@ -199,14 +197,15 @@ struct SmallView: View {
             BatteryReadout(battery: snapshot.status?.battery, size: 24)
             SyncLine(snapshot: snapshot)
             Spacer(minLength: 6)
-            ControlGrid(snapshot: snapshot)
+            ControlGrid(entry: entry)
                 .frame(height: 76)
         }
     }
 }
 
 struct MediumView: View {
-    let snapshot: MacSnapshot
+    let entry: MacEntry
+    private var snapshot: MacSnapshot { entry.snapshot }
 
     var body: some View {
         HStack(spacing: 14) {
@@ -223,7 +222,7 @@ struct MediumView: View {
                 SyncLine(snapshot: snapshot)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            ControlGrid(snapshot: snapshot, spacing: 8)
+            ControlGrid(entry: entry, spacing: 8)
                 .frame(width: 136)
         }
     }

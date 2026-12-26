@@ -48,28 +48,17 @@ enum ComputerStore {
         try store(saved)
     }
 
-    // MARK: Keychain
-
-    private static func query() -> [CFString: Any] {
-        var query: [CFString: Any] = [kSecClass: kSecClassGenericPassword, kSecAttrService: "MacRemote.computers",
-                                      kSecAttrAccount: "v1", kSecUseDataProtectionKeychain: true]
-        if let group = Bundle.main.object(forInfoDictionaryKey: "MacRemoteKeychainGroup") as? String, !group.hasPrefix(".") {
-            query[kSecAttrAccessGroup] = group
-        }
-        return query
-    }
+    // MARK: Storage
 
     private static func load() -> Saved {
         lock.lock()
         defer { lock.unlock() }
         // Extensions stay alive between uses, so look again now and then for changes made in the app.
         if let cache, Date().timeIntervalSince(cache.at) < 5 { return cache.saved }
-        var request = query()
-        request[kSecReturnData] = true
-        var result: CFTypeRef?
-        let status = SecItemCopyMatching(request as CFDictionary, &result)
+        var status = errSecSuccess
+        let data = SharedKeychain.read("v1", status: &status)
         guard status == errSecSuccess || status == errSecItemNotFound else { return cache?.saved ?? Saved() }
-        let saved = (result as? Data).flatMap { try? JSONDecoder().decode(Saved.self, from: $0) } ?? Saved()
+        let saved = data.flatMap { try? JSONDecoder().decode(Saved.self, from: $0) } ?? Saved()
         cache = (saved, Date())
         return saved
     }
@@ -77,17 +66,46 @@ enum ComputerStore {
     private static func store(_ saved: Saved) throws {
         lock.lock()
         defer { lock.unlock() }
-        let values: [CFString: Any] = [kSecValueData: try JSONEncoder().encode(saved),
+        try SharedKeychain.write(try JSONEncoder().encode(saved), to: "v1")
+        cache = (saved, Date())
+    }
+}
+
+/// Small items shared by the app and its extensions, without needing an App Group.
+enum SharedKeychain {
+    private static func query(_ account: String) -> [CFString: Any] {
+        var query: [CFString: Any] = [kSecClass: kSecClassGenericPassword, kSecAttrService: "MacRemote.computers",
+                                      kSecAttrAccount: account, kSecUseDataProtectionKeychain: true]
+        if let group = Bundle.main.object(forInfoDictionaryKey: "MacRemoteKeychainGroup") as? String, !group.hasPrefix(".") {
+            query[kSecAttrAccessGroup] = group
+        }
+        return query
+    }
+
+    static func read(_ account: String) -> Data? {
+        var status = errSecSuccess
+        return read(account, status: &status)
+    }
+
+    static func read(_ account: String, status: inout OSStatus) -> Data? {
+        var request = query(account)
+        request[kSecReturnData] = true
+        var result: CFTypeRef?
+        status = SecItemCopyMatching(request as CFDictionary, &result)
+        return status == errSecSuccess ? result as? Data : nil
+    }
+
+    static func write(_ data: Data, to account: String) throws {
+        let values: [CFString: Any] = [kSecValueData: data,
                                        // Alerts fetch their photo while the iPhone is locked.
                                        kSecAttrAccessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]
-        var status = SecItemUpdate(query() as CFDictionary, values as CFDictionary)
+        var status = SecItemUpdate(query(account) as CFDictionary, values as CFDictionary)
         if status == errSecItemNotFound {
-            status = SecItemAdd(query().merging(values) { $1 } as CFDictionary, nil)
+            status = SecItemAdd(query(account).merging(values) { $1 } as CFDictionary, nil)
         }
         guard status == errSecSuccess else {
             throw MacRemoteError.message("Couldn't save to the Keychain (\(status)).")
         }
-        cache = (saved, Date())
     }
 }
 

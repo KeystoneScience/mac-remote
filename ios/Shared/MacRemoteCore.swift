@@ -651,7 +651,9 @@ enum MacRemote {
         if let on { body["on"] = on }
         if let attachPhoto { body["attachPhoto"] = attachPhoto }
         if let lockOnChange { body["lockOnChange"] = lockOnChange }
-        return await run(path: "brightness/watch", method: "POST", json: body)
+        let snapshot = await run(path: "brightness/watch", method: "POST", json: body)
+        if on != nil { WidgetCenter.shared.reloadAllTimelines() }
+        return snapshot
     }
 
     private static func run(path: String, method: String, json: [String: Any]? = nil,
