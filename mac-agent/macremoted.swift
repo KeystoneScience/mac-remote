@@ -591,6 +591,7 @@ let screenStream = ScreenStream()
 ///                3 notice  JSON {"type":"inputError"|"error"|"replaced","message"}
 ///                4 pointer [x: UInt16 BE][y: UInt16 BE], normalized to 0...65535
 ///                5 sound   one Opus packet: 48 kHz stereo, 20 ms. Nothing is sent while the Mac is silent.
+///                6 display JSON {"asleep"}, first and whenever it changes. No video until the display is awake.
 ///   phone → Mac 10 input   JSON, same as POST /remote/input
 ///               11 keyframe request (empty)   12 ping (empty, answered with 12)   13 ack [sequence: UInt32 BE]
 ///               14 where sound plays: "phone", "both" or "mac" (UTF-8)
@@ -626,6 +627,7 @@ final class RemoteSession: NSObject, SCStreamOutput, SCStreamDelegate {
     private var lastPointer: (UInt16, UInt16)?
     private var timer: DispatchSourceTimer?
     private var stopped = false
+    private var displayAsleep: Bool?
     private var soundMode = SoundMode.mac
     private var soundEncoder: SoundEncoder?
     private var silentBuffers = 0
@@ -651,7 +653,13 @@ final class RemoteSession: NSObject, SCStreamOutput, SCStreamDelegate {
         queue.async { self.timer = timer }
         if let initialSound { setSound(initialSound) }
         Task {
-            do { try await startCapture() } catch {
+            do {
+                let wasAsleep = await waitForDisplay()
+                do { try await startCapture() } catch where wasAsleep {
+                    try await Task.sleep(for: .seconds(2))  // a display that just woke can take a moment to appear
+                    try await startCapture()
+                }
+            } catch {
                 finish(notice: "error", message: error.localizedDescription)
             }
         }
@@ -798,6 +806,31 @@ final class RemoteSession: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     // MARK: Capture
+
+    /// Returns once the display is awake (or the phone is gone); true if it had to wait.
+    private func waitForDisplay() async -> Bool {
+        var waited = false
+        while queue.sync(execute: { !stopped && checkDisplay() }) {
+            waited = true
+            try? await Task.sleep(for: .milliseconds(300))
+        }
+        if waited { try? await Task.sleep(for: .milliseconds(700)) }
+        return waited
+    }
+
+    /// Tells the phone when the display goes to sleep or wakes. Returns true while it's asleep.
+    @discardableResult
+    private func checkDisplay() -> Bool {
+        let asleep = CGDisplayIsAsleep(CGMainDisplayID()) != 0
+        if asleep != displayAsleep {
+            let wokeDuringCapture = displayAsleep == true && !asleep && stream != nil
+            displayAsleep = asleep
+            send(6, json: ["asleep": asleep])
+            // Capture doesn't reliably survive display sleep. The phone reconnects by itself.
+            if wokeDuringCapture { DispatchQueue.main.async { self.end() } }
+        }
+        return asleep
+    }
 
     private func startCapture() async throws {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
@@ -989,6 +1022,7 @@ final class RemoteSession: NSObject, SCStreamOutput, SCStreamDelegate {
             // The phone reconnects by itself, which picks up a new display size.
             return DispatchQueue.main.async { self.end() }
         }
+        checkDisplay()
         if !isCongested { setBitrate(bitrate * 1.25, after: 2) }
         if soundMode != .mac { soundGain = outputSilencer.captureGain() }
     }

@@ -25,8 +25,10 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     /// Tapping a brightness alert opens its photo.
     func userNotificationCenter(_ center: UNUserNotificationCenter,
                                 didReceive response: UNNotificationResponse) async {
-        guard let eventID = response.notification.request.content.userInfo["eventID"] as? String else { return }
-        await MainActor.run { AlertRouter.shared.eventID = eventID }
+        let info = response.notification.request.content.userInfo
+        guard let eventID = info["eventID"] as? String else { return }
+        let host = info["host"] as? String
+        await MainActor.run { AlertRouter.shared.tapped = .init(eventID: eventID, host: host) }
     }
 
     /// Show alerts even while the app is open.

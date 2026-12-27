@@ -36,6 +36,10 @@ final class RemoteDesktopModel: ObservableObject {
     /// The Mac runs an agent without live sessions: JPEG video, touch input only.
     @Published private(set) var isLegacy = false
 
+    /// The Mac's display is off, so there's no picture until it wakes.
+    @Published private(set) var displayAsleep = false
+    @Published private(set) var isWakingDisplay = false
+
     /// False with an agent from before sound.
     @Published private(set) var hasSound = false
     @Published var soundMode = UserDefaults.standard.string(forKey: "live.sound").flatMap(SoundMode.init) ?? .phone {
@@ -45,11 +49,16 @@ final class RemoteDesktopModel: ObservableObject {
         }
     }
 
+    /// Looking only: nothing reaches the Mac, whichever keys or gestures are used.
+    var isViewOnly = false
+
     let videoLayer = AVSampleBufferDisplayLayer()
     var onPointer: ((CGPoint) -> Void)?
     var onStill: ((CGImage) -> Void)?
 
     private var link: RemoteLink?
+    /// Set once Face ID passes. Without it nothing connects, not even Reconnect.
+    private var isUnlocked = false
     private var generation = 0
     private var retryTask: Task<Void, Never>?
     private var legacyTask: Task<Void, Never>?
@@ -61,17 +70,35 @@ final class RemoteDesktopModel: ObservableObject {
 
     func start() {
         guard phase == .idle else { return }
+        isUnlocked = true
         connect()
     }
 
     func stop() {
+        isUnlocked = false
         disconnect()
         phase = .idle
     }
 
     func reconnect() {
+        guard isUnlocked else { return }
         disconnect()
         connect()
+    }
+
+    func wakeDisplay() {
+        guard !isWakingDisplay else { return }
+        isWakingDisplay = true
+        Task {
+            let snapshot = await MacRemote.perform(.displayOn)
+            // The Mac reports the display waking; this is for when it doesn't.
+            if snapshot.error == nil, snapshot.actionError == nil { try? await Task.sleep(for: .seconds(5)) }
+            guard isWakingDisplay else { return }
+            isWakingDisplay = false
+            if displayAsleep {
+                showInputError(snapshot.error ?? snapshot.actionError ?? "The display didn't wake. Is the Mac's lid closed?")
+            }
+        }
     }
 
     private func disconnect() {
@@ -112,6 +139,9 @@ final class RemoteDesktopModel: ObservableObject {
             phase = .live
         case .pointer(let point):
             onPointer?(point)
+        case .displayAsleep(let asleep):
+            if displayAsleep != asleep { displayAsleep = asleep }
+            if !asleep { isWakingDisplay = false }
         case .notice("inputError", let message), .notice("soundError", let message):
             showInputError(message)
         case .notice("replaced", let message):
@@ -132,6 +162,7 @@ final class RemoteDesktopModel: ObservableObject {
         disconnect()
         // A drop while it was working is usually just the network moving: retry quickly before showing an error.
         let wasLive = phase == .live
+        if !wasLive { displayAsleep = false }
         phase = wasLive ? .connecting : .failed(message)
         let current = generation
         retryTask = Task { [weak self] in
@@ -177,7 +208,7 @@ final class RemoteDesktopModel: ObservableObject {
     }
 
     private func send(_ payload: [String: Any]) {
-        guard phase == .live else { return }
+        guard phase == .live, !isViewOnly else { return }
         guard isLegacy else {
             link?.send(payload)
             return

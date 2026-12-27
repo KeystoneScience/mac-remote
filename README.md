@@ -16,7 +16,8 @@ iPhone app / widget / Control Center ──Tailscale──▶ agent on your Mac 
 - **Send to Mac:** clipboard, links, spoken text, Mac Shortcuts
 - **Brightness alerts:** set the brightness to 0 (external monitors go black too) and get a notification if someone at the Mac turns it up, with an optional webcam photo and automatic lock. Photos stay on the Mac and you view them in the app.
 - **Battery alerts:** low battery and finished charging
-- **Widget:** battery and four buttons you choose in the app under **Widget → Choose widget buttons**, including **Go dark & watch**, which turns into Stop
+- **Widget:** battery and four buttons: lock, mute and brightness to start with. It follows the iPhone's light or dark appearance. The same four are on the app's home screen: hold one to change it in both places, for example to **Go dark & watch**, which turns into Stop
+- **Simple home screen:** the controls you use most, with everything else in **More Controls**. Hold anything there to show it on Home too
 - **Control Center buttons:** lock, mute, volume, brightness, play/pause
 
 ## Live control

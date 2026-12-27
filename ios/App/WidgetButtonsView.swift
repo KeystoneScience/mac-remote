@@ -1,67 +1,54 @@
 import SwiftUI
-import WidgetKit
 
-/// Chooses what the widget's four buttons do.
-struct WidgetButtonsView: View {
-    @State private var buttons = WidgetButtons.load()
-    @State private var error: String?
+/// The widget's four buttons, on Home. Tap one to use it, hold it to change it here and on the widget.
+struct WidgetButtonsCard: View {
+    @EnvironmentObject private var mac: MacController
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        List {
-            Section {
-                Grid(horizontalSpacing: 10, verticalSpacing: 10) {
-                    GridRow { slot(0); slot(1) }
-                    GridRow { slot(2); slot(3) }
-                }
-                .listRowInsets(EdgeInsets(top: 10, leading: 10, bottom: 10, trailing: 10))
-            } header: {
-                Text("Tap a button to change it")
-            } footer: {
-                Text(footer)
-            }
-            if let error { Label(error, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
-            Section {
-                Button("Reset to standard buttons") { save(WidgetButtons.standard) }
-                    .disabled(buttons == WidgetButtons.standard)
-            }
+        Grid(horizontalSpacing: 8, verticalSpacing: 8) {
+            GridRow { button(0); button(1) }
+            GridRow { button(2); button(3) }
         }
-        .navigationTitle("Widget buttons")
-        .navigationBarTitleDisplayMode(.inline)
+        .padding(10)
+        .background { WidgetBackground().clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous)) }
+        .sensoryFeedback(.selection, trigger: mac.widgetButtons)
     }
 
-    private var footer: String {
-        let mac = ComputerStore.profiles.first.map { "The widget controls \($0.name). " } ?? ""
-        return mac + "Go dark & watch turns into Stop while the Mac is being watched. Choosing a button that's already on the widget swaps the two."
-    }
-
-    private func slot(_ index: Int) -> some View {
-        let action = buttons[index]
-        let place = ["Top left", "Top right", "Bottom left", "Bottom right"][index]
+    private func button(_ slot: Int) -> some View {
+        let action = mac.widgetButtons[slot]
+        let on = action.isOn(mac.status)
+        let pending = mac.isPending(action)
+        let unavailable = action == .darkWatch && !on && mac.status?.brightness == nil
         return Menu {
-            Picker(place, selection: Binding(
+            Picker("Change button", selection: Binding(
                 get: { action },
-                set: { save(WidgetButtons.placing($0, at: index, in: buttons)) })
+                set: { mac.setWidgetButtons(WidgetButtons.placing($0, at: slot, in: mac.widgetButtons)) })
             ) {
                 ForEach(WidgetAction.allCases) { Label($0.title(), systemImage: $0.symbol()).tag($0) }
             }
-        } label: {
-            VStack(spacing: 6) {
-                Image(systemName: action.symbol()).font(.title3.weight(.semibold))
-                Text(action.title()).font(.footnote.weight(.medium)).lineLimit(1).minimumScaleFactor(0.8)
+            if mac.widgetButtons != WidgetButtons.standard {
+                Button("Reset all four", systemImage: "arrow.counterclockwise") { mac.setWidgetButtons(WidgetButtons.standard) }
             }
-            .frame(maxWidth: .infinity, minHeight: 72)
+        } label: {
+            VStack(spacing: 5) {
+                ZStack {
+                    Image(systemName: action.symbol(on: on)).opacity(pending ? 0 : 1)
+                    if pending { ProgressView().tint(action.foreground(on: on)) }
+                }
+                .font(.title3.weight(.semibold))
+                .frame(height: 24)
+                Text(action.title(on: on)).font(.footnote.weight(.medium)).lineLimit(2).multilineTextAlignment(.center)
+            }
+            .foregroundStyle(action.foreground(on: on).opacity(unavailable ? 0.5 : 1))
+            .padding(.horizontal, 6).padding(.vertical, 9)
+            .frame(maxWidth: .infinity, minHeight: 66, maxHeight: .infinity)
+            .background(action.fill(on: on, in: scheme), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        } primaryAction: {
+            if unavailable { mac.show("This Mac has no built-in screen to darken") } else { mac.run(action) }
         }
-        .buttonStyle(.bordered)
-        .tint(action == .darkWatch ? .indigo : action == .lock ? .blue : .primary)
-        .accessibilityLabel("\(place): \(action.title())")
-    }
-
-    private func save(_ new: [WidgetAction]) {
-        do {
-            try WidgetButtons.save(new)
-            buttons = new
-            error = nil
-            WidgetCenter.shared.reloadAllTimelines()
-        } catch { self.error = MacRemote.describe(error) }
+        .buttonStyle(.plain)
+        .accessibilityLabel(action.title(on: on))
+        .accessibilityHint("Touch and hold to change this button")
     }
 }

@@ -59,9 +59,7 @@ struct MacRemoteWidget: Widget {
         StaticConfiguration(kind: "MacRemoteWidget", provider: MacProvider()) { entry in
             MacWidgetView(entry: entry)
                 .containerBackground(for: .widget) {
-                    LinearGradient(
-                        colors: [Color(red: 0.13, green: 0.15, blue: 0.22), Color(red: 0.05, green: 0.06, blue: 0.09)],
-                        startPoint: .topLeading, endPoint: .bottomTrailing)
+                    WidgetBackground()
                 }
         }
         .configurationDisplayName("Mac Remote")
@@ -76,8 +74,8 @@ struct MacWidgetView: View {
 
     var body: some View {
         switch family {
-        case .systemSmall: SmallView(entry: entry).foregroundStyle(.white)
-        case .systemMedium: MediumView(entry: entry).foregroundStyle(.white)
+        case .systemSmall: SmallView(entry: entry).foregroundStyle(.primary)
+        case .systemMedium: MediumView(entry: entry).foregroundStyle(.primary)
         case .accessoryCircular: CircularView(snapshot: entry.snapshot)
         default: RectangularView(snapshot: entry.snapshot)
         }
@@ -127,12 +125,13 @@ struct BatteryReadout: View {
     private var tint: Color {
         guard let battery else { return .secondary }
         if battery.isLow { return .red }
-        return battery.onAC ? .green : .white
+        return battery.onAC ? .green : .primary
     }
 }
 
 /// The four buttons chosen in the app, in a 2×2 grid.
 struct ControlGrid: View {
+    @Environment(\.colorScheme) private var scheme
     let entry: MacEntry
     var spacing: CGFloat = 6
 
@@ -150,18 +149,11 @@ struct ControlGrid: View {
             Image(systemName: action.symbol(on: on))
                 .font(.system(size: 16, weight: .semibold))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(tint(action, on: on), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .foregroundStyle(action.foreground(on: on))
+                .background(action.fill(on: on, in: scheme), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
         .buttonStyle(.plain)
         .accessibilityLabel(action.title(on: on))
-    }
-
-    private func tint(_ action: WidgetAction, on: Bool) -> Color {
-        switch action {
-        case .lock: .blue.opacity(0.55)
-        case .darkWatch: on ? .red.opacity(0.7) : .indigo.opacity(0.7)
-        default: on ? .orange.opacity(0.5) : .white.opacity(0.14)
-        }
     }
 }
 

@@ -6,6 +6,7 @@ struct ComputerPicker: View {
     let selectedID: String
     let snapshots: [String: MacSnapshot]
     let onSelect: (MacRemoteProfile) -> Void
+    let onDetails: (MacRemoteProfile) -> Void
     let onAdd: () -> Void
     let onRename: (MacRemoteProfile) -> Void
     let onRemove: (MacRemoteProfile) -> Void
@@ -33,6 +34,7 @@ struct ComputerPicker: View {
         let state = ComputerState(snapshot)
         // A Menu, not .contextMenu: inside a List that would open for the whole row, not this card.
         return Menu {
+            Button("Details", systemImage: "info.circle") { onDetails(profile) }
             Button("Rename", systemImage: "pencil") { onRename(profile) }
             Button("Remove", systemImage: "trash", role: .destructive) { onRemove(profile) }
         } label: {
@@ -62,11 +64,12 @@ struct ComputerPicker: View {
             .background(selected ? AnyShapeStyle(Color.accentColor.gradient) : AnyShapeStyle(Color(.secondarySystemGroupedBackground)),
                         in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         } primaryAction: {
-            onSelect(profile)
+            if selected { onDetails(profile) } else { onSelect(profile) }
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(profile.name), \(state.text)")
+        .accessibilityHint(selected ? "Shows details" : "Switches to this computer")
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
     }
 

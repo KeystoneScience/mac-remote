@@ -66,11 +66,18 @@ struct RemoteDesktopView: View {
         .preferredColorScheme(.dark)
         .task { await authorizeAndStart() }
         .onAppear { scheduleCollapse() }
+        .onChange(of: pointerMode, initial: true) { _, mode in
+            model.isViewOnly = mode == .viewOnly
+            if mode == .viewOnly { systemKeyboard = false }
+        }
         .onDisappear { stop() }
         .onChange(of: scenePhase) { _, phase in
             switch phase {
-            case .active: Task { await authorizeAndStart() }
-            case .background: stop()
+            // Closing the Face ID prompt also makes the app active; don't ask again until Unlock is tapped.
+            case .active: if authorizationError == nil { Task { await authorizeAndStart() } }
+            case .background:
+                stop()
+                authorizationError = nil
             default: break
             }
         }
@@ -159,6 +166,8 @@ struct RemoteDesktopView: View {
             notice("faceid", authorizationError, button: "Unlock") { Task { await authorizeAndStart() } }
         } else {
             switch model.phase {
+            case .live where model.displayAsleep, .connecting where model.displayAsleep:
+                displayOffNotice
             case .live:
                 EmptyView()
             case .idle, .connecting:
@@ -170,6 +179,24 @@ struct RemoteDesktopView: View {
                 notice("rectangle.on.rectangle", text, button: "Use here") { model.reconnect() }
             }
         }
+    }
+
+    private var displayOffNotice: some View {
+        VStack(spacing: 14) {
+            Label("The Mac's display is off", systemImage: "moon.zzz.fill").font(.subheadline.weight(.medium))
+            Button { model.wakeDisplay() } label: {
+                ZStack {
+                    Label("Wake Display", systemImage: "sun.max.fill").opacity(model.isWakingDisplay ? 0 : 1)
+                    if model.isWakingDisplay { ProgressView().tint(.white) }
+                }
+                .font(.headline).frame(minWidth: 160, minHeight: 32)
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(model.isWakingDisplay)
+            .accessibilityLabel(model.isWakingDisplay ? "Waking display" : "Wake Display")
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(.black.opacity(0.75))
     }
 
     private func notice(_ symbol: String, _ text: String, button: String, action: @escaping () -> Void) -> some View {
@@ -194,7 +221,7 @@ struct RemoteDesktopView: View {
             if controlsExpanded {
                 iconButton("xmark", "Close") { dismiss() }
                 iconButton(layout.isOverlay ? "keyboard.chevron.compact.down" : "keyboard", "Mac keyboard") { toggleDeck(layout) }
-                iconButton("character.cursor.ibeam", "iPhone keyboard") { systemKeyboard.toggle() }
+                iconButton("character.cursor.ibeam", "iPhone keyboard") { systemKeyboard.toggle() }.disabled(pointerMode == .viewOnly)
                 iconButton(viewport.isZoomed ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
                            viewport.isZoomed ? "Fit whole screen" : "Fill display") { viewport.toggleFill() }
                 moreMenu
@@ -265,8 +292,10 @@ struct RemoteDesktopView: View {
                 Button("Previous desktop", systemImage: "arrow.left.square") { model.swipe(.right) }
                 Button("Switch to last app (⌘ Tab)", systemImage: "square.on.square") { model.key(48, modifiers: [.command]) }
             }
+            .disabled(pointerMode == .viewOnly)
             Section {
                 Button("Spotlight (⌘ Space)", systemImage: "magnifyingglass") { model.key(49, modifiers: [.command]) }
+                    .disabled(pointerMode == .viewOnly)
                 Button("Wake display", systemImage: "sun.max") { perform(.displayOn, "Waking the display") }
                 Button("Lock Mac", systemImage: "lock") { perform(.lock, "Mac locked") }
                 Button("Reconnect", systemImage: "arrow.triangle.2.circlepath") { model.reconnect() }
@@ -275,6 +304,7 @@ struct RemoteDesktopView: View {
             Image(systemName: "ellipsis").font(.system(size: 16, weight: .semibold)).frame(width: 44, height: 44).contentShape(Rectangle())
         }
         .accessibilityLabel("More")
+        .disabled(!isAuthorized)
     }
 
     // MARK: Keyboard and trackpad
@@ -298,7 +328,7 @@ struct RemoteDesktopView: View {
                         .frame(maxWidth: 160)
                     }
                     Spacer(minLength: 0)
-                    iconButton("character.cursor.ibeam", "iPhone keyboard") { systemKeyboard.toggle() }
+                    iconButton("character.cursor.ibeam", "iPhone keyboard") { systemKeyboard.toggle() }.disabled(pointerMode == .viewOnly)
                     iconButton(viewport.isZoomed ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
                                viewport.isZoomed ? "Fit whole screen" : "Fill display") { viewport.toggleFill() }
                     if !layout.isFolded {
@@ -308,19 +338,25 @@ struct RemoteDesktopView: View {
                 }
                 .frame(height: 38)
             }
-            if showsKeys {
+            if pointerMode == .viewOnly {
+                VStack(spacing: 14) {
+                    Label("View only", systemImage: "eye").font(.headline)
+                    Button("Allow Control") { pointerMode = .trackpad }.buttonStyle(.borderedProminent)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if showsKeys {
                 MacKeyboard(model: model)
                     .frame(maxHeight: showsBoth ? keysHeight : .infinity)
                     .padding(.horizontal, 3)
             }
-            if showsBoth || !showsKeys {
+            if pointerMode != .viewOnly, showsBoth || !showsKeys {
                 TrackpadSurface { model.handle($0, viewport: nil) }
                     .background {
                         RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color(white: 0.13))
                             .overlay {
                                 Text(model.isLegacy ? "Update the Mac agent to use the trackpad"
                                                     : "Tap to click · hold to drag\nTwo fingers to scroll or right-click\nThree fingers to switch desktops")
-                                    .font(.caption).multilineTextAlignment(.center).foregroundStyle(.white.opacity(0.3))
+                                    .font(.caption).multilineTextAlignment(.center).foregroundStyle(.white.opacity(0.55))
                             }
                     }
                     .padding(.horizontal, 8)

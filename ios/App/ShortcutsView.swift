@@ -43,6 +43,7 @@ struct ShortcutsView: View {
                                        description: Text("Create Shortcuts in the Shortcuts app on your Mac."))
             }
         }
+        .readableWidth()
         .navigationTitle("Mac Shortcuts")
         .searchable(text: $search)
         .refreshable { await load() }

@@ -224,7 +224,7 @@ enum TinyComputerSecurity {
     }
 
     static func authenticateForTinyComputer(
-        reason: String = "Unlock Tiny Computer mode to control your Mac.",
+        reason: String = "Unlock to control your Mac.",
         allowPasscodeFallback: Bool = true
     ) async throws {
         let context = LAContext()
@@ -612,15 +612,22 @@ enum MacRemote {
     }
 
     @discardableResult
-    static func perform(_ action: MacAction) async -> MacSnapshot {
-        let snapshot = await run(path: action.rawValue, method: "POST")
+    static func perform(_ action: MacAction, on profile: MacRemoteProfile? = nil) async -> MacSnapshot {
+        let snapshot = await run(path: action.rawValue, method: "POST", profile: profile)
         WidgetCenter.shared.reloadAllTimelines()
         return snapshot
     }
 
     @discardableResult
-    static func setBrightness(_ level: Int) async -> MacSnapshot {
-        let snapshot = await run(path: "brightness/set?level=\(min(max(level, 0), 100))", method: "POST")
+    static func setBrightness(_ level: Int, on profile: MacRemoteProfile? = nil) async -> MacSnapshot {
+        let snapshot = await run(path: "brightness/set?level=\(min(max(level, 0), 100))", method: "POST", profile: profile)
+        WidgetCenter.shared.reloadAllTimelines()
+        return snapshot
+    }
+
+    @discardableResult
+    static func setVolume(_ level: Int, on profile: MacRemoteProfile? = nil) async -> MacSnapshot {
+        let snapshot = await run(path: "volume/set?level=\(min(max(level, 0), 100))", method: "POST", profile: profile)
         WidgetCenter.shared.reloadAllTimelines()
         return snapshot
     }
@@ -644,14 +651,15 @@ enum MacRemote {
     /// `restore` with `on: false` also brings the Mac's screens back from dark.
     @discardableResult
     static func setBrightnessWatch(on: Bool? = nil, attachPhoto: Bool? = nil, lockOnChange: Bool? = nil,
-                                   level: Int? = nil, restore: Bool = false) async -> MacSnapshot {
+                                   level: Int? = nil, restore: Bool = false,
+                                   profile: MacRemoteProfile? = nil) async -> MacSnapshot {
         var body: [String: Any] = [:]
         if restore { body["restore"] = true }
         if let level { body["level"] = level }
         if let on { body["on"] = on }
         if let attachPhoto { body["attachPhoto"] = attachPhoto }
         if let lockOnChange { body["lockOnChange"] = lockOnChange }
-        let snapshot = await run(path: "brightness/watch", method: "POST", json: body)
+        let snapshot = await run(path: "brightness/watch", method: "POST", json: body, profile: profile)
         if on != nil { WidgetCenter.shared.reloadAllTimelines() }
         return snapshot
     }
@@ -731,27 +739,27 @@ enum MacRemote {
         try await fetchJSON("shortcuts/run", method: "POST", json: ["name": name], timeout: 30)["output"] as? String ?? ""
     }
 
-    static func nowPlaying() async throws -> NowPlayingDetail {
-        try decoder.decode(NowPlayingDetail.self, from: try await fetch("nowplaying", timeout: 10))
+    static func nowPlaying(on profile: MacRemoteProfile? = nil) async throws -> NowPlayingDetail {
+        try decoder.decode(NowPlayingDetail.self, from: try await fetch("nowplaying", timeout: 10, profile: profile))
     }
 
     private struct AlertHistory: Decodable { var events: [AlertEvent] }
 
-    static func alertHistory() async throws -> [AlertEvent] {
-        try decoder.decode(AlertHistory.self, from: try await fetch("alerts/history", timeout: 10)).events
+    static func alertHistory(on profile: MacRemoteProfile) async throws -> [AlertEvent] {
+        try decoder.decode(AlertHistory.self, from: try await fetch("alerts/history", timeout: 10, profile: profile)).events
     }
 
-    static func alertPhoto(id: String) async throws -> Data {
-        try await fetch("alerts/photo?id=\(id)", timeout: 20)
+    static func alertPhoto(id: String, on profile: MacRemoteProfile) async throws -> Data {
+        try await fetch("alerts/photo?id=\(id)", timeout: 20, profile: profile)
     }
 
     /// Deletes one alert (and its photo) on the Mac, or all of them when id is nil.
-    static func clearAlerts(id: String? = nil) async throws {
-        _ = try await fetch("alerts/clear", method: "POST", json: id.map { ["id": $0] } ?? [:])
+    static func clearAlerts(id: String? = nil, on profile: MacRemoteProfile) async throws {
+        _ = try await fetch("alerts/clear", method: "POST", json: id.map { ["id": $0] } ?? [:], profile: profile)
     }
 
-    static func power(_ action: PowerAction) async throws {
-        _ = try await fetch("power/\(action.rawValue)", method: "POST")
+    static func power(_ action: PowerAction, on profile: MacRemoteProfile? = nil) async throws {
+        _ = try await fetch("power/\(action.rawValue)", method: "POST", profile: profile)
     }
 
     static func sendTestAlert() async throws {

@@ -5,12 +5,19 @@ import UIKit
 @MainActor
 final class AlertRouter: ObservableObject {
     static let shared = AlertRouter()
-    @Published var eventID: String?
+    @Published var tapped: Alert?
+
+    struct Alert: Equatable {
+        var eventID: String
+        /// Address of the Mac that sent it.
+        var host: String?
+    }
 }
 
 /// Brightness alerts the Mac recorded, with the webcam photo taken each time.
 /// Photos stay on the Mac; this screen loads them over Tailscale.
 struct AlertHistoryView: View {
+    let profile: MacRemoteProfile
     /// Opens straight to this alert (from a tapped notification).
     var focusID: String?
 
@@ -28,24 +35,31 @@ struct AlertHistoryView: View {
                     Label(error, systemImage: "wifi.slash").foregroundStyle(.orange)
                 }
                 ForEach(events) { event in
-                    NavigationLink(value: event) { AlertRow(event: event) }
+                    NavigationLink(value: event) { AlertRow(event: event, profile: profile) }
                 }
                 .onDelete { offsets in
                     let doomed = offsets.map { events[$0] }
                     events.remove(atOffsets: offsets)
-                    Task { for event in doomed { try? await MacRemote.clearAlerts(id: event.id) } }
+                    Task {
+                        do {
+                            for event in doomed { try await MacRemote.clearAlerts(id: event.id, on: profile) }
+                        } catch {
+                            await load()  // bring back what's still on the Mac
+                            self.error = MacRemote.describe(error)
+                        }
+                    }
                 }
             }
-            .navigationTitle("Brightness alerts")
+            .navigationTitle(ComputerStore.profiles.count > 1 ? "Alerts from \(profile.name)" : "Alerts")
             .navigationBarTitleDisplayMode(.inline)
-            .navigationDestination(for: AlertEvent.self) { AlertDetailView(event: $0) }
+            .navigationDestination(for: AlertEvent.self) { AlertDetailView(event: $0, profile: profile) }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("Done") { dismiss() }
                 }
                 if !events.isEmpty {
                     ToolbarItem(placement: .topBarTrailing) {
-                        Button("Clear", role: .destructive) { confirmClear = true }
+                        Button("Delete All", role: .destructive) { confirmClear = true }
                     }
                 }
             }
@@ -53,7 +67,7 @@ struct AlertHistoryView: View {
                 Button("Delete All", role: .destructive) {
                     Task {
                         do {
-                            try await MacRemote.clearAlerts()
+                            try await MacRemote.clearAlerts(on: profile)
                             events = []
                         } catch {
                             self.error = MacRemote.describe(error)
@@ -80,7 +94,7 @@ struct AlertHistoryView: View {
 
     private func load() async {
         do {
-            events = try await MacRemote.alertHistory()
+            events = try await MacRemote.alertHistory(on: profile)
             error = nil
             if let focusID, path.isEmpty, let event = events.first(where: { $0.id == focusID }) {
                 path = [event]
@@ -94,10 +108,11 @@ struct AlertHistoryView: View {
 
 private struct AlertRow: View {
     let event: AlertEvent
+    let profile: MacRemoteProfile
 
     var body: some View {
         HStack(spacing: 12) {
-            AlertPhoto(event: event)
+            AlertPhoto(event: event, profile: profile)
                 .frame(width: 64, height: 48)
                 .clipShape(RoundedRectangle(cornerRadius: 6))
             VStack(alignment: .leading, spacing: 3) {
@@ -115,13 +130,14 @@ private struct AlertRow: View {
 
 struct AlertDetailView: View {
     let event: AlertEvent
+    let profile: MacRemoteProfile
     @State private var image: UIImage?
 
     var body: some View {
         List {
             Section {
                 if event.hasPhoto {
-                    AlertPhoto(event: event, onLoad: { image = $0 })
+                    AlertPhoto(event: event, profile: profile, onLoad: { image = $0 })
                         .frame(maxWidth: .infinity)
                         .aspectRatio(4 / 3, contentMode: .fit)
                         .clipShape(RoundedRectangle(cornerRadius: 10))
@@ -155,6 +171,7 @@ struct AlertDetailView: View {
 /// Loads an alert's webcam photo from the Mac.
 private struct AlertPhoto: View {
     let event: AlertEvent
+    let profile: MacRemoteProfile
     var onLoad: ((UIImage) -> Void)?
     @State private var image: UIImage?
     @State private var failed = false
@@ -173,7 +190,7 @@ private struct AlertPhoto: View {
         .clipped()
         .task(id: event.id) {
             guard event.hasPhoto, image == nil else { return }
-            if let data = try? await MacRemote.alertPhoto(id: event.id), let loaded = UIImage(data: data) {
+            if let data = try? await MacRemote.alertPhoto(id: event.id, on: profile), let loaded = UIImage(data: data) {
                 image = loaded
                 onLoad?(loaded)
             } else {

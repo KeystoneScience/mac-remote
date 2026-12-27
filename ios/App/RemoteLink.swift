@@ -10,6 +10,7 @@ final class RemoteLink: @unchecked Sendable {
         case format(CGSize, hasSound: Bool)
         case firstFrame
         case pointer(CGPoint)
+        case displayAsleep(Bool)
         case notice(type: String, message: String)
         /// The Mac answered, but not with a live session. 404 means an agent from before live sessions.
         case refused(code: Int, message: String)
@@ -175,6 +176,9 @@ final class RemoteLink: @unchecked Sendable {
             onEvent(.pointer(CGPoint(x: Double(both >> 16) / 65535, y: Double(both & 0xffff) / 65535)))
         case 5:
             sound?.play(payload, audible: playsSound)
+        case 6:
+            let json = (try? JSONSerialization.jsonObject(with: payload)) as? [String: Any]
+            onEvent(.displayAsleep(json?["asleep"] as? Bool == true))
         default:
             break
         }
