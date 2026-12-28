@@ -32,6 +32,16 @@ struct MacStatus: Codable, Equatable {
         var location: String?
     }
 
+    var platform: String?
+    var desktop: String?
+    var isLinux: Bool { platform == "linux" }
+    var desktopDescription: String {
+        switch desktop {
+        case "virtual": "Virtual desktop"
+        case "x11": "X11 desktop"
+        default: "Headless"
+        }
+    }
     var name: String
     var battery: Battery?
     var volume: Int?

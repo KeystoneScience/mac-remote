@@ -93,6 +93,7 @@ struct ComputerPicker: View {
     }
 
     static func symbol(_ profile: MacRemoteProfile, _ status: MacStatus?) -> String {
+        if status?.isLinux == true { return "server.rack" }
         let name = profile.name.lowercased()
         if name.contains("studio") { return "macstudio.fill" }
         if name.contains("mini") { return "macmini.fill" }

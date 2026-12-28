@@ -5,6 +5,12 @@ import SwiftUI
 struct MacRemoteApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 
+    #if DEBUG
+    init() {
+        PhoneSSHKey.prepareForDevelopmentInstall()
+    }
+    #endif
+
     var body: some Scene {
         WindowGroup { ContentView() }
     }

@@ -5,6 +5,7 @@ import UIKit
 /// Folded like a laptop, an iPhone Duo shows the Mac above the fold and a keyboard and trackpad below it.
 /// Other iPhones get the same keyboard and trackpad under the picture in portrait.
 struct RemoteDesktopView: View {
+    var isLinux = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var model = RemoteDesktopModel()
@@ -136,7 +137,7 @@ struct RemoteDesktopView: View {
 
     private var touchStyle: RemoteTouchView.Style {
         if pointerMode == .viewOnly { return .viewOnly }
-        return pointerMode == .touch || model.isLegacy ? .direct : .trackpad
+        return pointerMode == .touch || (model.isLegacy && !isLinux) ? .direct : .trackpad
     }
 
     private func screen(_ layout: DeckLayout) -> some View {
@@ -267,6 +268,12 @@ struct RemoteDesktopView: View {
         .accessibilityLabel(label)
     }
 
+    private var trackpadHint: String {
+        if model.isLegacy && !isLinux { return "Update the Mac agent to use the trackpad" }
+        let basics = "Tap to click · hold to drag\nTwo fingers to scroll or right-click"
+        return basics + (isLinux ? "\n⌥ is Alt · ⌘ is Super" : "\nThree fingers to switch desktops")
+    }
+
     private var moreMenu: some View {
         Menu {
             Picker("Touch", selection: $pointerMode) {
@@ -282,23 +289,29 @@ struct RemoteDesktopView: View {
                 }
                 .pickerStyle(.menu)
             }
-            Section {
-                Button("Copy Mac clipboard to iPhone", systemImage: "arrow.down.doc", action: pullClipboard)
-                Button("Send iPhone clipboard to Mac", systemImage: "arrow.up.doc", action: pushClipboard)
-            }
-            Section {
-                Button("Mission Control", systemImage: "rectangle.3.group") { model.swipe(.up) }
-                Button("Next desktop", systemImage: "arrow.right.square") { model.swipe(.left) }
-                Button("Previous desktop", systemImage: "arrow.left.square") { model.swipe(.right) }
-                Button("Switch to last app (⌘ Tab)", systemImage: "square.on.square") { model.key(48, modifiers: [.command]) }
-            }
-            .disabled(pointerMode == .viewOnly)
-            Section {
-                Button("Spotlight (⌘ Space)", systemImage: "magnifyingglass") { model.key(49, modifiers: [.command]) }
+            if isLinux {
+                Button("Switch apps (Alt Tab)", systemImage: "square.on.square") { model.key(48, modifiers: [.option]) }
                     .disabled(pointerMode == .viewOnly)
-                Button("Wake display", systemImage: "sun.max") { perform(.displayOn, "Waking the display") }
-                Button("Lock Mac", systemImage: "lock") { perform(.lock, "Mac locked") }
                 Button("Reconnect", systemImage: "arrow.triangle.2.circlepath") { model.reconnect() }
+            } else {
+                Section {
+                    Button("Copy Mac clipboard to iPhone", systemImage: "arrow.down.doc", action: pullClipboard)
+                    Button("Send iPhone clipboard to Mac", systemImage: "arrow.up.doc", action: pushClipboard)
+                }
+                Section {
+                    Button("Mission Control", systemImage: "rectangle.3.group") { model.swipe(.up) }
+                    Button("Next desktop", systemImage: "arrow.right.square") { model.swipe(.left) }
+                    Button("Previous desktop", systemImage: "arrow.left.square") { model.swipe(.right) }
+                    Button("Switch to last app (⌘ Tab)", systemImage: "square.on.square") { model.key(48, modifiers: [.command]) }
+                }
+                .disabled(pointerMode == .viewOnly)
+                Section {
+                    Button("Spotlight (⌘ Space)", systemImage: "magnifyingglass") { model.key(49, modifiers: [.command]) }
+                        .disabled(pointerMode == .viewOnly)
+                    Button("Wake display", systemImage: "sun.max") { perform(.displayOn, "Waking the display") }
+                    Button("Lock Mac", systemImage: "lock") { perform(.lock, "Mac locked") }
+                    Button("Reconnect", systemImage: "arrow.triangle.2.circlepath") { model.reconnect() }
+                }
             }
         } label: {
             Image(systemName: "ellipsis").font(.system(size: 16, weight: .semibold)).frame(width: 44, height: 44).contentShape(Rectangle())
@@ -354,8 +367,7 @@ struct RemoteDesktopView: View {
                     .background {
                         RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color(white: 0.13))
                             .overlay {
-                                Text(model.isLegacy ? "Update the Mac agent to use the trackpad"
-                                                    : "Tap to click · hold to drag\nTwo fingers to scroll or right-click\nThree fingers to switch desktops")
+                                Text(trackpadHint)
                                     .font(.caption).multilineTextAlignment(.center).foregroundStyle(.white.opacity(0.55))
                             }
                     }

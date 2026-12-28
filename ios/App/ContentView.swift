@@ -14,7 +14,7 @@ struct ContentView: View {
     /// An open iPhone Duo, an iPad or a phone on its side: two columns, so nothing stretches.
     @State private var isWide = false
 
-    private enum Page: Hashable { case details, more }
+    private enum Page: Hashable { case details, more, linux(LinuxTool) }
 
     private struct Alerts: Identifiable {
         let id = UUID()
@@ -32,7 +32,7 @@ struct ContentView: View {
     var body: some View {
         NavigationStack(path: $path) {
             Group {
-                if isWide {
+                if isWide && !mac.isLinux {
                     // Split at the middle of the display, so the gap sits on the Duo's fold. Its clock and
                     // toolbar take space on one side only, so that isn't the middle of the safe area.
                     GeometryReader { space in
@@ -46,7 +46,7 @@ struct ContentView: View {
                 } else {
                     List {
                         mainSections
-                        extras
+                        if !mac.isLinux { extras }
                     }
                 }
             }
@@ -59,10 +59,11 @@ struct ContentView: View {
                 switch page {
                 case .details: MacDetailsView()
                 case .more: MoreControlsView()
+                case .linux(let tool): LinuxDestination(tool: tool, profile: mac.profile).id(mac.profile.id)
                 }
             }
             .toolbar {
-                if !mac.profiles.isEmpty {
+                if !mac.profiles.isEmpty && !mac.isLinux {
                     ToolbarItemGroup(placement: .topBarTrailing) {
                         Button("Alerts", systemImage: "bell") { alerts = Alerts(profile: mac.profile) }
                         Button("Settings", systemImage: "gearshape") { mac.sheet = .settings }
@@ -93,6 +94,7 @@ struct ContentView: View {
             guard let tapped else { return }
             router.tapped = nil
             let sender = mac.profiles.first { $0.host == tapped.host } ?? mac.profile
+            path = []
             mac.select(sender)
             mac.sheet = nil
             alerts = Alerts(profile: sender, focusID: tapped.eventID)
@@ -128,9 +130,12 @@ struct ContentView: View {
 
     @ViewBuilder private var mainSections: some View {
         computers
+        if mac.isLinux {
+            LinuxDashboard(profile: mac.profile) { path.append(.linux($0)) }.id(mac.profile.id)
+        }
         mainControls
         if mac.isWatching { watchOptions }
-        sliders
+        if !mac.isLinux || mac.status?.volume != nil { sliders }
     }
 
     // MARK: Which Mac
@@ -168,9 +173,10 @@ struct ContentView: View {
         if snapshot.lastAttempt == nil { return ("ellipsis", "Checking…", false) }
         if snapshot.error != nil {
             let ago = snapshot.lastSync.map { " · Last seen \($0.formatted(.relative(presentation: .named)))" } ?? ""
-            return ("wifi.slash", "Can't reach this Mac" + ago, true)
+            return ("wifi.slash", "Can't reach " + mac.profile.name + ago, true)
         }
         guard let status = snapshot.status else { return ("ellipsis", "Checking…", false) }
+        if status.isLinux { return ("server.rack", "Linux · " + status.desktopDescription, false) }
         if !status.missingPermissions.isEmpty { return ("exclamationmark.triangle.fill", "Needs permission on the Mac", true) }
         let lock = status.locked ? "Locked" : "Unlocked"
         let detail = status.battery?.powerDescription ?? status.activityDescription
@@ -182,20 +188,37 @@ struct ContentView: View {
     private var mainControls: some View {
         Section {
             VStack(spacing: 10) {
-                Button { mac.showsLive = true } label: {
-                    Label("Control Mac", systemImage: "cursorarrow.rays")
-                        .font(.headline).foregroundStyle(.white)
-                        .frame(maxWidth: .infinity, minHeight: 54)
-                        .background(Color.accentColor.gradient, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                if mac.hasDesktop {
+                    liveButton
                 }
-                .buttonStyle(PressStyle())
-                WidgetButtonsCard()
+                if mac.isLinux {
+                    MediaControls()
+                    if mac.hasDesktop {
+                        Button { mac.sheet = .screenshot } label: {
+                            Label("Screenshot", systemImage: "camera.viewfinder")
+                                .frame(maxWidth: .infinity, minHeight: 36)
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                } else {
+                    WidgetButtonsCard()
+                }
             }
             .listRowInsets(EdgeInsets())
             .listRowBackground(Color.clear)
         } footer: {
-            Text("Hold a button to change it here and on your widget.")
+            if !mac.isLinux { Text("Hold a button to change it here and on your widget.") }
         }
+    }
+
+    private var liveButton: some View {
+        Button { mac.showsLive = true } label: {
+            Label(mac.isLinux ? "Control Linux" : "Control Mac", systemImage: "cursorarrow.rays")
+                .font(.headline).foregroundStyle(.white)
+                .frame(maxWidth: .infinity, minHeight: 54)
+                .background(Color.accentColor.gradient, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
+        .buttonStyle(PressStyle())
     }
 
     private var watchOptions: some View {
@@ -281,7 +304,7 @@ private struct Presentations: ViewModifier {
                     }
                 }
             }
-            .fullScreenCover(isPresented: $mac.showsLive) { RemoteDesktopView() }
+            .fullScreenCover(isPresented: $mac.showsLive) { RemoteDesktopView(isLinux: mac.isLinux) }
             .confirmationDialog(
                 mac.powerConfirm.map { "\($0.title) \(mac.profile.name)?" } ?? "",
                 isPresented: Binding(get: { mac.powerConfirm != nil }, set: { if !$0 { mac.powerConfirm = nil } }),

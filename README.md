@@ -7,6 +7,8 @@ iPhone app / widget / Control Center ──Tailscale──▶ agent on your Mac 
                                      ◀──Apple push── optional alerts
 ```
 
+For Linux computers, see the [Linux agent setup and supported controls](linux-agent/README.md).
+
 ## What it does
 
 - **Controls:** lock, volume, mute, brightness, keep awake, display on/off, sleep, restart, shut down, find my Mac
@@ -43,6 +45,7 @@ The Mac keyboard uses the US layout. Live control asks for Face ID or your passc
 ## What you need
 
 - A Mac on macOS 14 or later, with a full install of [Xcode](https://developer.apple.com/xcode/) (27.1 or later, opened once so it finishes its setup)
+- Xcode’s Metal Toolchain for SwiftTerm. Install it in Xcode Settings → Components or run `xcodebuild -downloadComponent MetalToolchain`.
 - An iPhone on iOS 18 or later (folding layouts need iOS 27.1)
 - Your own free [Tailscale](https://tailscale.com) account (step 1 walks you through it)
 - [XcodeGen](https://github.com/yonaskolb/XcodeGen): `brew install xcodegen`

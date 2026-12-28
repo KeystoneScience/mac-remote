@@ -19,7 +19,11 @@ struct MacDetailsView: View {
                     }
                 }
                 if let status {
-                    row("Screen", status.locked ? "lock.fill" : "lock.open.fill", status.locked ? "Locked" : "Unlocked")
+                    if status.isLinux {
+                        row("Linux", "server.rack", status.desktopDescription)
+                    } else {
+                        row("Screen", status.locked ? "lock.fill" : "lock.open.fill", status.locked ? "Locked" : "Unlocked")
+                    }
                     row("Activity", "person.fill", status.activityDescription)
                     row("Front app", "macwindow", status.frontApp)
                     row("Wi-Fi", "wifi", status.wifi)

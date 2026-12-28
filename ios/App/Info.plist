@@ -29,6 +29,8 @@
 	</dict>
 	<key>NSCameraUsageDescription</key>
 	<string>Scan the code from a Mac to add it.</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>Unlock Terminal and other controls for your paired computers.</string>
 	<key>UILaunchScreen</key>
 	<dict/>
 	<key>UIRequiresFullScreen</key>

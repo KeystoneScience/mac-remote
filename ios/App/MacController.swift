@@ -38,6 +38,8 @@ final class MacController: ObservableObject {
     var profile: MacRemoteProfile { profiles.first { $0.id == selectedID } ?? profiles.first ?? .none }
     var snapshot: MacSnapshot { snapshots[profile.id] ?? MacSnapshot() }
     var status: MacStatus? { snapshot.status }
+    var isLinux: Bool { status?.isLinux == true }
+    var hasDesktop: Bool { !isLinux || ["virtual", "x11"].contains(status?.desktop ?? "") }
     var isWatching: Bool { status?.brightnessWatch?.armed == true }
     var isPlaying: Bool { nowPlaying?.title != nil }
 

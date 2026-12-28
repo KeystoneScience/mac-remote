@@ -1,0 +1,16 @@
+[Unit]
+Description=Mac Remote for Linux
+After=pipewire.service
+StartLimitIntervalSec=0
+
+[Service]
+EnvironmentFile=%h/.config/macremote/settings
+WorkingDirectory=%h/.local/share/macremote
+ExecStart=/bin/sh -ec 'test -n "$$PHONE"; if [ "$$MACREMOTE_DESKTOP" = virtual ]; then exec xvfb-run -a -s "-screen 0 1440x900x24 -nolisten tcp -noreset" /bin/sh desktop.sh --phone "$$PHONE"; elif [ "$$MACREMOTE_DESKTOP" = physical ]; then exec python3 -B console.py --phone "$$PHONE"; else exec python3 -B agent.py --phone "$$PHONE"; fi'
+Restart=on-failure
+RestartSec=10
+UMask=0077
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

@@ -43,7 +43,7 @@ if [[ "${EMPTY:-0}" != 1 && -n "${REMOTE_SSH_ALIASES:-}" ]]; then
         alias_name="${ssh_aliases[$i]}"
         remote_ip=$(ssh -o BatchMode=yes -o ConnectTimeout=8 "$alias_name" 'tailscale ip -4 2>/dev/null || /Applications/Tailscale.app/Contents/MacOS/Tailscale ip -4')
         remote_host=$(ssh -o BatchMode=yes -o ConnectTimeout=8 "$alias_name" 'hostname -s')
-        remote_token=$(ssh -o BatchMode=yes -o ConnectTimeout=8 "$alias_name" 'cat "$HOME/Library/Application Support/MacRemote/token"')
+        remote_token=$(ssh -o BatchMode=yes -o ConnectTimeout=8 "$alias_name" 'if [ "$(uname)" = Linux ]; then cat "$HOME/.config/macremote/token"; else cat "$HOME/Library/Application Support/MacRemote/token"; fi')
         display_name="${names[$i]:-$remote_host}"
         profile_id=$(printf '%s' "$alias_name" | tr '[:upper:]' '[:lower:]' | tr -cs 'a-z0-9' '-' | sed 's/^-//; s/-$//')
         printf '%s\t%s\t%s\t%s\n' "$profile_id" "$display_name" "$remote_ip" "$remote_token" >> "$PROFILE_FILE"
